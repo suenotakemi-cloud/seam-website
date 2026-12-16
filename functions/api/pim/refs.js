@@ -22,6 +22,7 @@ export async function onRequestPost(context) {
   const { request, env, data } = context;
   const acct = data.account.id, by = userOf(request), origin = new URL(request.url).origin;
   let b; try { b = await request.json(); } catch (e) { return json({ ok: false, reason: 'bad_json' }, 400); }
+  if (!b || typeof b !== 'object') return json({ ok: false, reason: 'bad_json' }, 400);
   const action = String(b.action || '');
   if (action === 'set') {
     const kind = String(b.kind || '').trim().slice(0, 40), slot = parseInt(b.slot, 10), srcSlot = parseInt(b.src_slot, 10) || slot, jan = cleanJan(b.jan || '');

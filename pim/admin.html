@@ -114,7 +114,7 @@
       if (!j.ok) { toast(j.message || '取得できません', true); return; }
       $('login').hidden = true;
       $('rows').innerHTML = j.accounts.map(function (a) {
-        return '<tr data-id="' + a.id + '" data-ecurl="' + esc(a.ec_url || '') + '"><td><code>' + esc(a.login_id) + '</code></td><td>' + esc(a.name) + '</td><td>' + (a.active ? '<span class="tag ok">有効</span>' : '<span class="tag ng">停止中</span>') + '</td><td>' + a.products + '</td><td>' + a.with_images + '</td><td>' + a.open_issues + '</td><td class="muted">' + esc((a.last_login_at || '—').replace('T', ' ').slice(0, 16)) + '</td><td class="muted">' + esc((a.pass_changed_at || '—').slice(0, 10)) + '</td><td class="muted">' + esc(a.note || '') + '</td>' +
+        return '<tr data-id="' + a.id + '" data-ecurl="' + esc(a.ec_url || '') + '"><td><code>' + esc(a.login_id) + '</code></td><td>' + esc(a.name) + '</td><td>' + (a.active ? '<span class="tag ok">有効</span>' : '<span class="tag ng">停止中</span>') + '</td><td>' + a.products + '</td><td>' + a.with_images + '</td><td>' + a.open_issues + '</td><td class="muted">' + esc(C.jst(a.last_login_at) || '—') + '</td><td class="muted">' + esc(C.jst(a.pass_changed_at, 0, 10) || '—') + '</td><td class="muted">' + esc(a.note || '') + '</td>' +
           '<td class="row"><button class="btn sm" data-act="progress">進捗</button><button class="btn sm" data-act="report_preview">日報</button><button class="btn sm" data-act="clone_settings">設定コピー</button><button class="btn sm" data-act="ec_key">SalonPro キー' + (a.has_ec_key ? ' ✓' : '') + '</button>' + (a.has_ec_key ? '<button class="btn sm" data-act="ec_test">SalonPro 接続確認</button>' : '') + '<button class="btn sm" data-act="api_key">' + (a.has_api_key ? '連携キー再発行' : '連携キー発行') + '</button>' + (a.has_api_key ? '<button class="btn sm" data-act="api_key_revoke">連携キー無効化</button>' : '') + '<button class="btn sm" data-act="reset">PW再設定</button><button class="btn sm" data-act="logout_all">全端末ログアウト</button>' + (a.active ? '<button class="btn sm danger" data-act="disable">停止</button>' : '<button class="btn sm" data-act="enable">再開</button>') + '<button class="btn sm" data-act="rename">名前・メモ</button><button class="btn sm" data-act="webhook">Webhook' + (a.webhook_url ? ' ✓' : '') + '</button><button class="btn sm" data-act="staff">担当者</button><button class="btn sm" data-act="dict">辞書</button></td></tr>';
       }).join('') || '<tr><td colspan="10" class="muted">まだアカウントがありません</td></tr>';
       Array.prototype.forEach.call($('rows').querySelectorAll('[data-act]'), function (b) {
@@ -158,7 +158,7 @@
           if (act === 'webhook') {
             var acc = j.accounts.filter(function (x) { return x.id === id; })[0] || {};
             var cur = acc.webhook_url || '';
-            var u = prompt(name + ' の Webhook URL（https://…）。空欄で解除' + (cur ? '\n現在: ' + cur + (acc.webhook_last_at ? '\n最終送信: ' + acc.webhook_last_at.slice(0, 16).replace('T', ' ') + ' → ' + acc.webhook_last_status : '') : ''), cur);
+            var u = prompt(name + ' の Webhook URL（https://…）。空欄で解除' + (cur ? '\n現在: ' + cur + (acc.webhook_last_at ? '\n最終送信: ' + C.jst(acc.webhook_last_at) + ' → ' + acc.webhook_last_status : '') : ''), cur);
             if (u == null) return;
             if (!u.trim()) { if (!cur) return; body.action = 'webhook_clear'; }
             else if (u.trim() === cur) { body.action = 'webhook_test'; }

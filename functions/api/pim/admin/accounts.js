@@ -64,8 +64,8 @@ export async function onRequestPost(context) {
     if (prob) return json({ ok: false, reason: 'weak', message: prob }, 400);
     const hash = await hashPassword(String(b.password));
     await env.DB.prepare('UPDATE pim_accounts SET pass_hash=?, token_version=token_version+1, pass_changed_at=?, updated_at=? WHERE id=?').bind(hash, ts, ts, id).run();
-    // 「ID@端末」の形の記録も消す。LIKE だと ID の _ が「どれか 1 文字」になり、別のアカウントの記録まで消すので、先頭の一致で見る
-    await env.DB.prepare('DELETE FROM pim_login_fail WHERE login_id=? OR substr(login_id, 1, ?)=?').bind(a.login_id, a.login_id.length + 1, a.login_id + '@').run();
+    // 「ID|端末」の形の記録も消す。LIKE だと ID の _ が「どれか 1 文字」になり、別のアカウントの記録まで消すので、先頭の一致で見る
+    await env.DB.prepare('DELETE FROM pim_login_fail WHERE login_id=? OR substr(login_id, 1, ?)=?').bind(a.login_id, a.login_id.length + 1, a.login_id + '|').run();
     return json({ ok: true, message: 'パスワードを再設定しました。全端末で再ログインが必要です' });
   }
   if (action === 'logout_all') {

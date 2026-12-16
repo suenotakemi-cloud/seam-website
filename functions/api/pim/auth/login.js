@@ -15,7 +15,7 @@ export async function onRequestPost({ request, env }) {
 
   // ロック確認（ID + 接続元IP で数える。よそから間違いを連打されても、社内の正しいスタッフまで締め出されないように）
   const ip = (request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for') || '').split(',')[0].trim().slice(0, 64);
-  const lockKey = lid + '@' + ip;
+  const lockKey = lid + '|' + ip; // 区切りは ID に使えない「|」（「@」だと、ID「abc」のログインで ID「abc@x.jp」のロックまで消えていた）
   const f = await env.DB.prepare('SELECT count, last_at FROM pim_login_fail WHERE login_id=?').bind(lockKey).first();
   if (f && f.count >= MAX_FAIL && f.last_at && Date.now() - Date.parse(f.last_at) < LOCK_MIN * 60000) {
     return json({ ok: false, reason: 'locked', message: '失敗が続いたため ' + LOCK_MIN + ' 分ほどロックしています。しばらくしてからお試しください' }, 429);
@@ -28,7 +28,7 @@ export async function onRequestPost({ request, env }) {
   }
   if (!a.active) return json({ ok: false, reason: 'account_disabled', message: 'このアカウントは停止されています。システム管理者にお問い合わせください' }, 403);
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM pim_login_fail WHERE login_id=? OR substr(login_id, 1, ?)=?').bind(lockKey, lid.length + 1, lid + '@'), // LIKE だと ID の _ が「どれか 1 文字」になり、別の ID の記録まで消す
+    env.DB.prepare('DELETE FROM pim_login_fail WHERE login_id=? OR substr(login_id, 1, ?)=?').bind(lockKey, lid.length + 1, lid + '|'), // LIKE だと ID の _ が「どれか 1 文字」になり、別の ID の記録まで消す
     env.DB.prepare('UPDATE pim_accounts SET last_login_at=? WHERE id=?').bind(nowIso(), a.id),
   ]);
   const token = await signToken(env, a.id, a.token_version);

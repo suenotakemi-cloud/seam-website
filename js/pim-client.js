@@ -265,7 +265,7 @@
             var fd = new FormData(); Object.keys(it.fields || {}).forEach(function (k) { fd.append(k, it.fields[k]); });
             fd.append('file', it.blob, it.name || 'x.webp'); if (it.thumb) fd.append('thumb', it.thumb, 'thumb.webp');
             return api('images', { method: 'POST', body: fd }).then(function (j) {
-              var terminal = j && (j.ok || ['full', 'no_product', 'bad_jan', 'bad_slot', 'not_webp', 'too_large'].indexOf(j.reason) >= 0); // 直らない失敗は捨てる（理由は画面に出す）
+              var terminal = j && (j.ok || ['full', 'no_product', 'bad_jan', 'no_jan', 'bad_slot', 'not_webp', 'too_large', 'no_file', 'bad_form', 'convert_failed'].indexOf(j.reason) >= 0); // 直らない失敗は捨てる（理由は画面に出す。残すと、その後ろの写真がずっと送られなかった）
               if (!terminal) return false; // 混雑・サーバ側の一時的な失敗 → 次回また
               return Outbox.remove(it.id).then(function () { if (j.ok) sent++; if (onEach) onEach(it, j); return true; });
             }, function (e) { if (e && (e.auth || e.staff)) throw e; return false; });
@@ -455,5 +455,15 @@
   function fmtYen(v) { return v == null || v === '' ? '—' : '¥' + Number(v).toLocaleString('ja-JP'); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 
-  root.PimClient = { Auth: Auth, api: api, toWebp: toWebp, canvasToWebp: canvasToWebp, processProductImage: processProductImage, whitenBackground: whitenBackground, analyzeImage: analyzeImage, QUALITY: QUALITY, zipWriter: zipWriter, crc32: crc32, finishImage: finishImage, phash: phash, appendImageExtras: appendImageExtras, Outbox: Outbox, isNetworkError: isNetworkError, ean13Svg: ean13Svg, canMakeWebp: canMakeWebp, warmWebp: warmWebp, uploadImage: uploadImage, beep: beep, fmtYen: fmtYen, esc: esc };
+  // サーバーの時刻（UTC の ISO 文字列）を日本時間の「YYYY-MM-DD HH:MM」にして a〜b 文字目を返す（そのまま切ると 9 時間遅れて見えていた）
+  //   ISO でない文字（SalonPro の「2026/12/16 10:00」など、もともと日本時間のもの）はそのまま
+  function jst(ts, a, b) {
+    var s = String(ts == null ? '' : ts);
+    var t = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(s) ? Date.parse(s) : NaN;
+    s = isNaN(t) ? s.replace('T', ' ') : new Date(t + 9 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
+    return s.slice(a == null ? 0 : a, b == null ? 16 : b);
+  }
+  // 端末の今日の日付（YYYY-MM-DD）。toISOString は UTC なので日本では朝 9 時に日付が変わっていた
+  function localDay(d) { d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  root.PimClient = { jst: jst, localDay: localDay, Auth: Auth, api: api, toWebp: toWebp, canvasToWebp: canvasToWebp, processProductImage: processProductImage, whitenBackground: whitenBackground, analyzeImage: analyzeImage, QUALITY: QUALITY, zipWriter: zipWriter, crc32: crc32, finishImage: finishImage, phash: phash, appendImageExtras: appendImageExtras, Outbox: Outbox, isNetworkError: isNetworkError, ean13Svg: ean13Svg, canMakeWebp: canMakeWebp, warmWebp: warmWebp, uploadImage: uploadImage, beep: beep, fmtYen: fmtYen, esc: esc };
 })(window);
