@@ -355,7 +355,7 @@
     document.head.appendChild(a);
   }
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(function () {}); });
+    window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(function () {}); });
   }
   // 「ホーム画面に追加」＝アプリ化（ネイティブ風）。プロンプトを捕捉して app.html / 設定から呼べるように
   window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); window.SP_installEvent = e; document.dispatchEvent(new CustomEvent('sp-installable')); });
