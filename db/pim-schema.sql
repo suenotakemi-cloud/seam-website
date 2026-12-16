@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS pim_accounts (
   inbox_key      TEXT,                      -- 自動取り込み用 URL の鍵（inbox_…）
   ec_url         TEXT,                      -- SalonPro（EC）の URL。既定 https://pro-console.salon.town
   ec_key         TEXT,                      -- SalonPro の API キー（spk_…）。写真の送信に使う。画面には出さない
-  ec_auto        INTEGER NOT NULL DEFAULT 0 -- 1 なら写真を撮るたびに自動で SalonPro へ送る
+  ec_auto        INTEGER NOT NULL DEFAULT 0,-- 1 なら写真を撮るたびに自動で SalonPro へ送る
+  master_synced_at TEXT                     -- SalonPro の商品マスタを最後に取り込んだときの「更新日時」のいちばん新しい値（次の差分の起点）
 );
 -- ▼ ログイン失敗の記録（10回で15分ロック）
 CREATE TABLE IF NOT EXISTS pim_login_fail (login_id TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0, last_at TEXT);

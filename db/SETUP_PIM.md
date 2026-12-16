@@ -248,6 +248,14 @@
 - **取り込むたびにそのディーラーの在庫をまるごと置き換える**。行は batch 付きで入れ、最後に `pim_stock_meta.batch` を切り替えてから古い batch を消すので、途中で失敗しても画面は前回の在庫のまま。2 人が同時に取り込んだら後から始めた方が残る（先に始めた方は 409 superseded）。
 - 表示（スマホの商品画面・PC の商品一覧「編集」・在庫タブの「JAN で在庫を見る」）: 在庫数・引当数がともに 0 の行は出さない → 在庫数のある行が先 → ロケーション先頭 A > B > C > S（その他は後ろ）→ ロケーション昇順。同じロケーションの行（ロット・賞味期限違い）は数を足して 1 行。項目はロケーションと在庫数。行が無ければ「在庫情報なし」。CSV の出力日と取り込み日時を添える。賞味期限は使わない。
 
+### Y. SalonPro の商品マスタを取り込む（「連携」ボタン）（2026-12 追加・要望-20261204-263）
+- 商品マスタの**親は SalonPro**。商品の登録・変更は SalonPro で行い、この仕組みは PC「取り込み」タブの **「SalonPro から取り込む」** を押したときだけ受け取る（定期の自動実行はしない）。写真の撮影・検品・SalonPro への写真の送信は、これまでどおりこの仕組みで行う。
+- 準備: SalonPro の管理画面「サイト設定」→「外部連携（APIキー）」で、用途に **「商品画像の登録」と「商品マスタの読み取り」の両方** を選んだキーを発行し、PC「設定」タブの SalonPro のキーに貼る（写真の送信と同じキー 1 本で両方に使う）。画像だけのキーで押すと「このキーには『商品マスタの読み取り』がありません」と出る。
+- **全件** … SalonPro の商品マスタをすべて。**前回からの差分** … 前回の連携で受け取った「更新日時」のいちばん新しい値より後に変わった商品だけ（`updated_since`）。最初は全件。
+- 受け取った CSV は、いつもの取り込みの手順（2 列合わせ → 3 確認 → 4 重複 → 5 保存）にそのまま入る。見出しは今の商品 CSV と同じなので、列合わせの記憶がそのまま当たる（後ろに付く「商品ID」「状態」「更新日時」は外してから渡す）。**登録済みの商品は最初から「届いた方で上書き」** になっている（1 件ずつ変えることもできる）。保存が済んだら、次の差分の起点（`pim_accounts.master_synced_at`）を覚える。
+- SalonPro で**削除**になった商品は取り込まず、件数と JAN を画面に出すだけ（写真が付いていることがあるので、こちらでは自動で消さない。要らなければ商品一覧で削除）。非表示・廃番の商品は、商品の内容として取り込む。
+- サーバ（`functions/api/pim/master.js`）が SalonPro の `GET /api/v1/products?format=csv&limit=5000` を呼び、`cursor`（応答ヘッダの `X-Next-Cursor` などか `Link: rel=next`）で続きを取ってつなぐ。続きの取り方が分からないのに 5000 件ちょうど返ったときは、全件を受け取れていない可能性があるので取り込みを止める。キーは画面に出さない。
+
 ### W. SalonPro（EC）へ写真を送る（2026-09 追加）
 
 撮った写真を、商品登録システムから **SalonPro の商品にそのまま登録**します。CSV の受け渡しは不要です。
@@ -354,6 +362,7 @@
 | POST | `/api/pim/import` | 取り込み（`action: check{jans, keys} / begin / commit / finish / rollback{import_id}`）。commit のたびに取り込み前の状態を残すので rollback で戻せる。`_mode:'fill'`（＋`fill_new`）は空欄だけ埋める（返り値 `filled / unchanged / unknown / unknown_jans`） |
 | GET/POST | `/api/pim/ack` | EC の受け取り確認（`{jans:[…]}`。連携キー可）／未反映の JAN 一覧 |
 | GET/POST | `/api/pim/stock` | 倉庫の在庫（X 節）。GET `?jan=` = その商品の在庫（並べ済み・`info` に取り込み日時など）／GET = 最後の取り込みの結果／POST `{action:'begin'}` → `{action:'rows', batch, rows}`（2000 行ずつ）→ `{action:'finish', batch, total, …}` で置き換え（連携キー不可） |
+| GET/POST | `/api/pim/master` | SalonPro の商品マスタ（Y 節）。GET = `{has_key, last_synced}`／POST `{action:'fetch', since?}` = SalonPro から CSV を受け取って返す／POST `{action:'done', synced_at}` = 次の差分の起点を覚える（連携キー不可） |
 | GET/POST | `/api/pim/push` | SalonPro（EC）へ写真を送る。GET = 状態と送信待ち／POST `{jans:[…]}` か `{all:true, limit}` で送信（毎回 `mode=replace`。連携キー不可）／`{action:'verify', jans?}` で「送れなかったもの」を SalonPro 側で確かめ直す |
 | GET/POST | `/api/pim/refs` | 撮影の見本（`action: set{kind,slot,jan,src_slot,scope} / delete{id}`） |
 | GET | `/api/pim/fetch?url=…` | 画像 URL の取り寄せ（CSV の「画像」列から写真を登録するとき。https の画像のみ・12MB まで・連携キー不可） |
