@@ -129,7 +129,7 @@
           if (act === 'ec_key') {
             var ek = prompt(name + ' の SalonPro のキー（発行時に一度だけ表示された spk_XXXXXXXXXXXX_… の全体）を入れてください。空で解除します。'); if (ek == null) return;
             if (!ek.trim()) { C.api('admin/accounts', { admin: true, method: 'POST', body: { action: 'ec_clear', id: id } }).then(function (r) { toast(r.message || '解除しました', !r.ok); load(); }).catch(handleErr); return; }
-            var eu = prompt('SalonPro の URL（そのままで可）', tr.getAttribute('data-ecurl') || 'https://pro-console.salon.town'); // 今の URL を出す（キーだけ替えるつもりで OK を押して、別の URL が既定に戻らないように） if (eu == null) return;
+            var eu = prompt('SalonPro の URL（そのままで可）', tr.getAttribute('data-ecurl') || 'https://pro-console.salon.town'); if (eu == null) return; // 今の URL を出す（キーだけ替えるつもりで OK を押して、別の URL が既定に戻らないように）
             C.api('admin/accounts', { admin: true, method: 'POST', body: { action: 'ec_key', id: id, key: ek.trim(), url: eu.trim() } }).then(function (r) { toast(r.message || (r.ok ? '保存しました' : '失敗'), !r.ok); load(); }).catch(handleErr);
             return;
           }

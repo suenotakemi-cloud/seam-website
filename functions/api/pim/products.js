@@ -35,7 +35,7 @@ export async function onRequestGet({ request, env, data }) {
   if (url.searchParams.get('ec') === 'failed') where.push("(p.ec_push_status IS NOT NULL AND p.ec_push_status<>'ok')"); // SalonPro へ送れなかったもの
   if (q) {
     const qd = q.replace(/[^0-9]/g, '');
-    if (qd.length >= 6 && qd.length === q.length) { where.push('p.jan LIKE ?'); binds.push(qd + '%'); }
+    if (qd.length >= 6 && qd.length === q.length) { where.push('(p.jan LIKE ? OR p.sku LIKE ?)'); binds.push(qd + '%', '%' + qd + '%'); } // 数字だけの商品コードでも探せる
     else { where.push('(p.name LIKE ? OR p.brand LIKE ? OR p.sku LIKE ? OR p.maker LIKE ?)'); binds.push('%' + q + '%', '%' + q + '%', '%' + q + '%', '%' + q + '%'); }
   }
   if (maker) { where.push('p.maker=?'); binds.push(maker); }

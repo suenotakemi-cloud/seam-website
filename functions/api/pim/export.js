@@ -18,8 +18,9 @@ const COLS = [
 ];
 // Excel で開いたときに式として動く書き方（=HYPERLINK(…)・+cmd|…・@SUM(…) など）は、先頭に ' を付けて文字として出す
 //   （メーカーの CSV や受信箱から入った商品名・説明に混ざっていても、出力を開いた人の Excel で実行されないように）。普通の数値（-5 など）はそのまま
-const FORMULA = /^(?:[=@\t\r]|[+-](?![\d.,]*$)[A-Za-z("'])/;
-function cell(v) { if (v == null) return ''; let s = String(v); if (typeof v === 'string' && FORMULA.test(s)) s = "'" + s; return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+// 表計算ソフトで式として動く書き出し（=・@・タブ・改行、+/- で始まる。「+1+cmd|…」のように +/- の後ろが数字でも式になる）。ただの数（-5・+1,980）と「-」だけは触らない
+const FORMULA = /^[=@\t\r+-]/, PLAIN = /^(?:[+-]?[\d.,]+%?|[+-]+)$/;
+function cell(v) { if (v == null) return ''; let s = String(v); if (typeof v === 'string' && FORMULA.test(s) && !PLAIN.test(s)) s = "'" + s; return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
 function fmtAmount(a, u) { if (a == null || a === '') return ''; return String(Math.round(Number(a) * 100) / 100) + (u || ''); }
 
 export async function onRequestGet({ request, env, data }) {
@@ -95,8 +96,11 @@ export async function onRequestGet({ request, env, data }) {
     out.forEach((p, i) => {
       const r = raws[i];
       const vals = headers.map((h) => {
+        // 対応の分かる列は今の商品の値を出す（取り込んだときの元の行のままだと、あとで画面で直した価格・名前などが古いまま出ていた）
+        const f = fieldByHeader[h];
+        if (f && p[f] != null && p[f] !== '') return cell(p[f]);
         if (r && Object.prototype.hasOwnProperty.call(r, h)) return cell(r[h]);
-        const f = fieldByHeader[h]; return f ? cell(p[f]) : '';
+        return f ? cell(p[f]) : '';
       });
       lines.push(vals.concat(imgCols(p)).join(','));
     });

@@ -67,7 +67,7 @@
       // 指数表記は下位桁が失われているので、桁数が合っても信用しない
       return { jan: d, valid: false, reason: 'Excelの指数表記(' + s + ')で下位桁が失われています。元データをテキスト形式で出し直してください' };
     }
-    var d2 = digitsOnly(s);
+    var d2 = digitsOnly(s.replace(/\.0+$/, '')); // 表計算ソフトの書き出しで付く「4901234567894.0」の .0 を外す
     if (!d2) return { jan: '', valid: false, reason: 'JANに数字がありません(' + s + ')' };
     if (d2.length === 14 && d2[0] === '0') d2 = d2.slice(1);      // GTIN-14 の先頭0
     if (d2.length === 12) d2 = '0' + d2;                            // UPC-A → EAN-13
@@ -93,7 +93,10 @@
     var s = toHalf(raw).trim();
     if (!s) return { value: null, taxHint: null };
     var hint = /税込/.test(s) ? 'in' : (/税抜|税別|本体/.test(s) ? 'ex' : null);
-    var m = s.replace(/[,，¥￥円\s]/g, '').match(/-?\d+(?:\.\d+)?/);
+    var t = s.replace(/[,，¥￥円\s]/g, '');
+    var man = t.match(/(\d+(?:\.\d+)?)万(\d*)/); // 「1万円」「1万2000円」（数字だけ拾うと 1 になっていた）
+    if (man) { var vm = Math.round(parseFloat(man[1]) * 10000 + (man[2] ? parseInt(man[2], 10) : 0)); return { value: isFinite(vm) ? vm : null, taxHint: hint }; }
+    var m = t.match(/-?\d+(?:\.\d+)?/);
     if (!m) return { value: null, taxHint: hint };
     var v = Math.round(parseFloat(m[0]));
     if (!isFinite(v) || v < 0) return { value: null, taxHint: hint };
@@ -110,8 +113,8 @@
   function parseTaxFlag(raw) {
     var s = toHalf(raw).trim().toLowerCase();
     if (!s) return null;
-    if (/税込|込み|込$|incl|included|^true$|^yes$/.test(s)) return true;
-    if (/税抜|税別|抜き|本体|excl|excluded|^false$|^no$/.test(s)) return false;
+    if (/税込|込み|込$|内税|incl|included|^true$|^yes$/.test(s)) return true;
+    if (/税抜|税別|抜き|本体|外税|excl|excluded|^false$|^no$/.test(s)) return false;
     return null;   // 「1」「2」「課税」などの課税区分コードは税込/税抜の意味ではないので触らない
   }
   // 税率のヒント: "8%" "軽減" → 8 / "非課税" "免税" "不課税" "0%" → 0 / "10%" "標準" → 10 / それ以外 null
@@ -133,7 +136,7 @@
     '枚': '枚', '本': '本', '個': '個', '包': '包', '粒': '粒', '袋': '袋', '錠': '錠', '箱': '箱', '組': '組', 'set': '組', 'セット': '組', 'p': '個', 'pcs': '個',
   };
   // 数値+単位のトークン。名前の途中の「D-1」「SP」などは数値として拾わない（単位が付いているものだけ）
-  var AMOUNT_RE = /(\d+(?:[.,]\d+)?)\s*(kg|㎏|ml|㎖|cc|g|l|ℓ|リットル|グラム|枚|本|個|包|粒|袋|錠|箱|組|セット|set|pcs|k)(?![a-zA-Z0-9])/i;
+  var AMOUNT_RE = /(\d+(?:[.,]\d+)?)\s*(kg|㎏|ml|㎖|cc|g|l|ℓ|リットル|グラム|枚|本|個|包|粒|袋|錠|箱|組|セット|set|pcs|k)(?!(?![x×]\d)[a-zA-Z0-9])/i; // 「250mlx2」の x2 は入数なので単位の後ろに来てよい
   // "×3" "3個入" "5包入り" などの入数
   function parseAmount(raw, opts) {
     var s = toHalf(raw).trim();
@@ -149,7 +152,7 @@
     }
     // 単位無しの数値だけ（"250" や "スリムバランサー SP 250"）は、内容量列のときだけ数値として受ける
     if (opts && opts.bareNumberOk) {
-      var m2 = s.match(/^(\d+(?:\.\d+)?)$/);
+      var m2 = s.replace(/,(?=\d{3}(?!\d))/g, '').match(/^(\d+(?:\.\d+)?)$/); // 「1,000」も読む
       if (m2) return { amount: parseFloat(m2[1]), unit: '' };
     }
     return { amount: null, unit: '' };
@@ -255,7 +258,7 @@
 
     var j = normalizeJan(get('jan'));
     if (!j.jan) errors.push(j.reason);
-    else if (!j.valid && /指数表記/.test(j.reason)) errors.push(j.reason); // 下位桁が 0 に化けた JAN（4901280000000 など）で登録しない
+    else if (!j.valid && /指数表記|桁数/.test(j.reason)) errors.push(j.reason); // 桁数の違う JAN はサーバーが保存しない（登録できる行に数えると、黙って件数が減っていた） // 下位桁が 0 に化けた JAN（4901280000000 など）で登録しない
     else if (!j.valid) warnings.push(j.reason);
 
     var rawName = clean(get('name'));
