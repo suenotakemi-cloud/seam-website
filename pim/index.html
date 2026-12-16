@@ -1638,6 +1638,8 @@
     });
     if (!body.name) { toast('商品名は必須です', true); return; }
     if (Number.isNaN(body.price) || Number.isNaN(body.amount)) { toast('価格・内容量は数字で入れてください（例: 1980）', true); return; }
+    // 価格を触っていなければ、登録済みの税抜・税込をそのまま送る（入力の価格が空で税抜・税込だけある商品で、名前だけ直しても両方消えていた）
+    if (body.price === (p.price == null ? null : p.price) && body.tax_included === (p.tax_included ? 1 : 0)) { body.price_ex = p.price_ex == null ? null : p.price_ex; body.price_in = p.price_in == null ? null : p.price_in; }
     bumpLocal(); api('products', { method: 'PUT', body: body }).then(function (j) { bumpLocal();
       if (!j.ok) {
         if (j.status === 409 && j.product) { toast(j.message || '他の人が先に更新しました', true); openProduct(j.product); return; }

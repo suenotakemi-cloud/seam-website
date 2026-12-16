@@ -859,6 +859,8 @@
   $('fileIn').addEventListener('change', function () { var f = this.files[0]; this.value = ''; if (f) readFile(f); }); // 同じ（直した）ファイルを選び直しても読み込む
 
   function readFile(file, inboxId, sync) {
+    // 保存中に別のファイルを開くと、保存の終わりの処理（受け取り箱の「取り込み済み」・SalonPro の差分の起点）が新しいファイルの方に効いてしまう
+    if (S.committing) { toast('保存中です。終わってから開いてください', true); return false; }
     S.inboxId = inboxId || null;
     S.sync = sync || null; // SalonPro の商品マスタから（登録済みは最初から「届いた方で上書き」・保存できたら次の差分の起点を覚える）
     S.file = file; S.sheets = null; S.decisions = {}; S.fileDecisions = {}; S.dbExisting = {}; S.items = []; S.committed = false; S.lastHeaderRow = null; S.lastMapping = null;
@@ -1514,10 +1516,14 @@
             });
           })(i);
         }
-        if (!total) chain = chain.then(function () { return api('import', { method: 'POST', body: { action: 'commit', import_id: importId, products: [], issues: pl.issues } }).then(function (r) { if (!r.ok) throw new Error(r.message || r.reason); }); });
+        if (!total && !R) chain = chain.then(function () { return api('import', { method: 'POST', body: { action: 'commit', import_id: importId, products: [], issues: pl.issues } }).then(function (r) { if (!r.ok) throw new Error(r.message || r.reason); }); });
         return chain.catch(saveFail);
       })
-      .then(function () { return api('import', { method: 'POST', body: { action: 'finish', import_id: importId, invalid: pl.invalid } }); })
+      .then(function () {
+        // 商品の保存は済んでいて、最後の「仕上げ」だけ失敗したときは、もう一度押すと仕上げだけやり直す（最初からやり直すと、自分で入れた行がすべて「先に登録された」注意になっていた）
+        return api('import', { method: 'POST', body: { action: 'finish', import_id: importId, invalid: pl.invalid } }).then(function (j) { if (!j.ok) throw new Error(j.message || j.reason); return j; })
+          .catch(function (e) { done = total; S.saveState = { sig: sig, importId: importId, done: done, ins: ins, upd: upd, conf: conf, filled: filled, unch: unch, unk: unk, unkJans: unkJans, conflictJ: conflictJ }; L('※ 商品の保存は済んでいます。もう一度「保存」を押すと、仕上げだけやり直します'); throw e; });
+      })
       .then(function (j) {
         prog.firstElementChild.style.width = '100%';
         if (isFill) {
@@ -1634,7 +1640,7 @@
           api('issues', { method: 'POST', body: { id: id, resolution: b.getAttribute('data-res'), index: b.getAttribute('data-idx') } }).then(function (r) {
             if (!r.ok) { toast(r.message || '処理できませんでした', true); if (r.status === 409) loadIssues(); else b.disabled = false; return; }
             toast(r.saved ? 'JAN ' + r.saved + ' を保存しました' : '閉じました'); loadIssues();
-          }).catch(handleErr);
+          }).catch(function (e) { b.disabled = false; handleErr(e); });
         });
       });
     }).catch(handleErr);
@@ -2412,9 +2418,10 @@
   }
   function renderSeries() {
     var brand = $('srBrand').value, slot = parseInt($('srSlot').value, 10) || 1;
+    var seq = S.srSeq = (S.srSeq || 0) + 1; // ブランド・枚目を続けて替えたとき、遅れて届いた前の返事で並びを上書きしない
     if (!brand) { $('srGridBox').innerHTML = ''; $('srCount').textContent = ''; return; }
     api('products?brand=' + encodeURIComponent(brand) + '&sort=shelf&limit=200').then(function (j) {
-      if (!j.ok) return;
+      if (seq !== S.srSeq || !j.ok) return;
       var guide = '<svg viewBox="0 0 100 100" preserveAspectRatio="none"><rect x="15" y="11" width="70" height="78" rx="2" fill="none" stroke="rgba(224,164,90,.9)" stroke-width="0.6" stroke-dasharray="2 1.4"/><line x1="8" y1="89" x2="92" y2="89" stroke="rgba(224,164,90,.9)" stroke-width="0.8"/><line x1="50" y1="4" x2="50" y2="96" stroke="rgba(0,0,0,.18)" stroke-width="0.3" stroke-dasharray="1.2 1.2"/></svg>';
       var withImg = 0;
       $('srGridBox').innerHTML = j.products.map(function (p) {
