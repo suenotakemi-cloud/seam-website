@@ -126,8 +126,12 @@
       cw = ch = size; canvas.width = cw; canvas.height = ch; ctx = canvas.getContext('2d');
       ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cw, ch);
       var scale = (size * 0.92) / Math.max(sw, sh); // 縁に 4% の余白（商品が枠に触れない）
-      var dw = Math.round(sw * scale), dh = Math.round(sh * scale);
-      ctx.drawImage(src, Math.round((cw - dw) / 2), Math.round((ch - dh) / 2), dw, dh);
+      var dw = Math.max(1, Math.round(sw * scale)), dh = Math.max(1, Math.round(sh * scale));
+      // 白背景は「写真そのもの」に当ててから余白に貼る（先に白い余白を足すと、縁がいつも真っ白に見えて、紙の色かぶりの補正・白抜きが効かなかった）
+      var tmp = document.createElement('canvas'); tmp.width = dw; tmp.height = dh; var tctx = tmp.getContext('2d');
+      tctx.fillStyle = '#fff'; tctx.fillRect(0, 0, dw, dh); tctx.drawImage(src, 0, 0, dw, dh);
+      canvas._whitened = WHITEN_TOL[whiten] ? whitenBackground(tctx, dw, dh, WHITEN_TOL[whiten]) : null;
+      ctx.drawImage(tmp, Math.round((cw - dw) / 2), Math.round((ch - dh) / 2));
     } else {
       var sc = Math.min(1, (opts.max || 1600) / Math.max(sw, sh));
       cw = Math.max(1, Math.round(sw * sc)); ch = Math.max(1, Math.round(sh * sc));
@@ -135,7 +139,7 @@
       ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cw, ch);
       ctx.drawImage(src, 0, 0, cw, ch);
     }
-    canvas._whitened = WHITEN_TOL[whiten] ? whitenBackground(ctx, cw, ch, WHITEN_TOL[whiten]) : null; // 白にした割合（変換結果の説明用）。0 = 背景が白っぽくないので触らなかった
+    if (mode !== 'pad') canvas._whitened = WHITEN_TOL[whiten] ? whitenBackground(ctx, cw, ch, WHITEN_TOL[whiten]) : null; // 白にした割合（変換結果の説明用）。0 = 背景が白っぽくないので触らなかった
     canvas._mode = mode;
     return canvas;
   }
@@ -184,7 +188,7 @@
       canvas.toBlob(function (blob) {
         if (blob && blob.type === 'image/webp') { resolve({ blob: blob, encoder: 'canvas', width: cw, height: ch }); return; }
         // toBlob が webp を作れないブラウザ（iPhone / iPad の Safari など）は wasm のエンコーダで作る
-        var img = ctx.getImageData(0, 0, cw, ch);
+        var img; try { img = ctx.getImageData(0, 0, cw, ch); } catch (e) { reject(e); return; } // 読み出せないとき「変換中…」のまま止まらないように
         encodeWebpWasm(img, quality).then(function (u8) {
           resolve({ blob: new Blob([u8], { type: 'image/webp' }), encoder: 'wasm', width: cw, height: ch });
         }).catch(reject);
@@ -304,7 +308,13 @@
     var src = sc ? sc.getAttribute('src') : '../js/pim-client.js';
     return new URL(src.replace(/js\/pim-client\.js.*$/, 'vendor/webp/'), location.href).href;
   }
-  function encodeWebpWasm(imageData, quality) {
+  // 画面だけで webp を作れない端末（iPhone の Safari など）は、変換部品を先に読み込んでおく
+  //   （その日最初の写真を撮る前に電波が切れると、部品が読めず写真が送信待ちにも入らずに消えていた）
+  function warmWebp() {
+    try { var c = document.createElement('canvas'); c.width = c.height = 1; if (/^data:image\/webp/.test(c.toDataURL('image/webp'))) return Promise.resolve(false); } catch (e) { /* */ }
+    return loadWasmEnc().then(function () { return true; }).catch(function () { return false; });
+  }
+  function loadWasmEnc() {
     if (typeof WebAssembly === 'undefined') return Promise.reject(new Error('このブラウザは webp 変換に対応していません（WebAssembly なし）。Chrome / Safari 15 以降をお使いください'));
     if (!wasmEnc) {
       var base = encoderBase();
@@ -312,7 +322,10 @@
         return mod.default({ noInitialRun: true, locateFile: function (f) { return base + f; } });
       }).catch(function (e) { wasmEnc = null; throw new Error('webp 変換部品を読み込めませんでした: ' + ((e && e.message) || e)); });
     }
-    return wasmEnc.then(function (m) {
+    return wasmEnc;
+  }
+  function encodeWebpWasm(imageData, quality) {
+    return loadWasmEnc().then(function (m) {
       var out = m.encode(imageData.data, imageData.width, imageData.height, Object.assign({}, WEBP_DEFAULTS, { quality: Math.round((quality == null ? 0.85 : quality) * 100) }));
       if (!out) throw new Error('webp 変換に失敗しました');
       return new Uint8Array(out.buffer || out);
@@ -442,5 +455,5 @@
   function fmtYen(v) { return v == null || v === '' ? '—' : '¥' + Number(v).toLocaleString('ja-JP'); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 
-  root.PimClient = { Auth: Auth, api: api, toWebp: toWebp, canvasToWebp: canvasToWebp, processProductImage: processProductImage, whitenBackground: whitenBackground, analyzeImage: analyzeImage, QUALITY: QUALITY, zipWriter: zipWriter, crc32: crc32, finishImage: finishImage, phash: phash, appendImageExtras: appendImageExtras, Outbox: Outbox, isNetworkError: isNetworkError, ean13Svg: ean13Svg, canMakeWebp: canMakeWebp, uploadImage: uploadImage, beep: beep, fmtYen: fmtYen, esc: esc };
+  root.PimClient = { Auth: Auth, api: api, toWebp: toWebp, canvasToWebp: canvasToWebp, processProductImage: processProductImage, whitenBackground: whitenBackground, analyzeImage: analyzeImage, QUALITY: QUALITY, zipWriter: zipWriter, crc32: crc32, finishImage: finishImage, phash: phash, appendImageExtras: appendImageExtras, Outbox: Outbox, isNetworkError: isNetworkError, ean13Svg: ean13Svg, canMakeWebp: canMakeWebp, warmWebp: warmWebp, uploadImage: uploadImage, beep: beep, fmtYen: fmtYen, esc: esc };
 })(window);

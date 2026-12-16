@@ -1,6 +1,6 @@
 // SalonPro の商品マスタを取り込む（要望-20261204-263: SalonPro を商品マスタの親にする。「連携」ボタンを押したときだけ）
 //   GET  /api/pim/master                         → { has_key, last_synced }（前回の連携で受け取った更新日時のいちばん新しい値）
-//   POST /api/pim/master { action:'fetch', since? } → { csv, rows, pages }
+//   POST /api/pim/master { action:'fetch', since?, cursor? } → { csv, cursor, page_size }（1 ページずつ。続きは画面が cursor を付けて呼ぶ）
 //        SalonPro の GET /api/v1/products（既定 CSV・管理画面の商品 CSV と同じ列＋「商品ID」「状態」「更新日時」）を呼んで、
 //        CSV の本文をそのまま返す。取り込み（列合わせ・確認・保存）はいつもの PC の取り込み画面で行う（中身を確かめてから入れられる）。
 //        since … updated_since（そのあとに変わった商品だけ）。省略すると全件（SalonPro 側で削除した商品は入らない）
@@ -10,7 +10,7 @@
 import { json, nowIso } from './_lib.js';
 import { ecBase, ecKeyOk } from './_salonpro.js';
 
-const PAGE = 5000, MAX_PAGES = 20; // 5000 件 × 20 回 = 10 万件まで（今は約 1.9 万件）
+const PAGE = 5000; // 1 回に頼む件数（SalonPro の上限）
 
 export async function onRequestGet({ env, data }) {
   if (data.readonly) return json({ ok: false, reason: 'readonly' }, 403);
@@ -43,43 +43,30 @@ export async function onRequestPost({ request, env, data }) {
   const a = await env.DB.prepare('SELECT * FROM pim_accounts WHERE id=?').bind(acct).first();
 
   if (b.action === 'done') {
+    // 起点（次の「前回からの差分」の updated_since）。画面が「保存できた行だけ」から選んで送る（保存できなかった行より前まで）。
+    //   比べるのは画面（日付として比べる）。ここでは受け取った値をそのまま覚える（全件で取り込み直したときに、先に進みすぎた起点を戻せるように）
     const at = String(b.synced_at || '').trim().slice(0, 40);
     if (!at) return json({ ok: false, reason: 'no_time' }, 400);
-    // 前より古い値では戻さない（差分の起点が戻ると、同じ商品を取り直すだけで害は無いが、無駄に多くなる）
-    await env.DB.prepare('UPDATE pim_accounts SET master_synced_at=? WHERE id=? AND (master_synced_at IS NULL OR master_synced_at<?)').bind(at, acct, at).run();
+    await env.DB.prepare('UPDATE pim_accounts SET master_synced_at=? WHERE id=?').bind(at, acct).run();
     return json({ ok: true, last_synced: at });
   }
   if (b.action !== 'fetch') return json({ ok: false, reason: 'bad_action' }, 400);
   if (!a || !ecKeyOk(a.ec_key)) return json({ ok: false, reason: 'no_key', message: '先に「設定」タブで SalonPro のキーを保存してください（「商品マスタの読み取り」を持つキー）' }, 400);
   const since = String(b.since || '').trim().slice(0, 40);
-  let cursor = '', csv = '', rows = 0, pages = 0;
-  for (; pages < MAX_PAGES; pages++) {
-    const q = new URLSearchParams({ format: 'csv', limit: String(PAGE) });
-    if (since) q.set('updated_since', since);
-    if (cursor) q.set('cursor', cursor);
-    let r;
-    try {
-      const opt = { headers: { authorization: 'Bearer ' + a.ec_key, accept: 'text/csv, application/json' } };
-      if (AbortSignal.timeout) opt.signal = AbortSignal.timeout(25000);
-      r = await fetch(ecBase(a) + '/api/v1/products?' + q.toString(), opt);
-    } catch (e) { return json({ ok: false, reason: 'unreachable', message: 'SalonPro につながりませんでした（' + String((e && e.message) || e).slice(0, 80) + '）。少し待ってからもう一度押してください' }, 502); }
-    const text = await r.text();
-    if (!r.ok) return json({ ok: false, reason: 'http_' + r.status, status: r.status, message: problem(r.status, text) }, 502);
-    let body = text.replace(/^﻿/, '');
-    let n = 0;
-    if (/^\s*[{[]/.test(body)) { // CSV を頼んだのに JSON が返った（形が変わった）。黙って取り込まない
-      return json({ ok: false, reason: 'not_csv', message: 'SalonPro から CSV ではない形で返ってきました。杉本さんに API の形を確かめてください' }, 502);
-    }
-    const lines = body.split(/\r?\n/);
-    n = Math.max(0, lines.filter((l) => l.trim()).length - 1); // 見出しを除いたおおよその行数（セルの中の改行は数え過ぎになるが、続きの判定にしか使わない）
-    if (!csv) csv = body; else { const nl = body.search(/\r?\n/); if (nl >= 0) csv += (csv.endsWith('\n') ? '' : '\n') + body.slice(nl).replace(/^\r?\n/, ''); } // 2 ページ目からは見出しの行を外してつなぐ
-    rows += n;
-    cursor = nextCursor(r);
-    if (!cursor) {
-      if (n >= PAGE) return json({ ok: false, reason: 'no_cursor', message: 'SalonPro から ' + PAGE + ' 件ちょうどが返り、続きの取り方が分かりませんでした（全件を受け取れていない可能性があるので、取り込みを止めました）。杉本さんに続きの取り方（cursor の返し方）を確かめてください' }, 502);
-      break;
-    }
-  }
-  if (cursor) return json({ ok: false, reason: 'too_many', message: '商品が多すぎて一度に受け取れませんでした（' + rows + ' 件まで）。「前回からの差分」で取り込んでください' }, 502);
-  return json({ ok: true, csv, rows, pages: pages + 1, since: since || null, fetched_at: nowIso() });
+  const cursor = String(b.cursor || '').trim().slice(0, 500);
+  // 1 回の呼び出しで 1 ページだけ取って返す（続きは画面が cursor を付けて呼ぶ）。1.9 万件をまとめて 1 回で持つと、Worker のメモリ・時間を食うため
+  const q = new URLSearchParams({ format: 'csv', limit: String(PAGE) });
+  if (since) q.set('updated_since', since);
+  if (cursor) q.set('cursor', cursor);
+  let r;
+  try {
+    const opt = { headers: { authorization: 'Bearer ' + a.ec_key, accept: 'text/csv, application/json' } };
+    if (AbortSignal.timeout) opt.signal = AbortSignal.timeout(25000);
+    r = await fetch(ecBase(a) + '/api/v1/products?' + q.toString(), opt);
+  } catch (e) { return json({ ok: false, reason: 'unreachable', message: 'SalonPro につながりませんでした（' + String((e && e.message) || e).slice(0, 80) + '）。少し待ってからもう一度押してください' }, 502); }
+  const text = await r.text();
+  if (!r.ok) return json({ ok: false, reason: 'http_' + r.status, status: r.status, message: problem(r.status, text) }, 502);
+  const body = text.replace(/^\uFEFF/, '');
+  if (/^\s*[{[]/.test(body)) return json({ ok: false, reason: 'not_csv', message: 'SalonPro から CSV ではない形で返ってきました。杉本さんに API の形を確かめてください' }, 502); // 形が変わった。黙って取り込まない
+  return json({ ok: true, csv: body, cursor: nextCursor(r) || null, page_size: PAGE, since: since || null });
 }

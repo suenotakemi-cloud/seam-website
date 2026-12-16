@@ -476,7 +476,18 @@ export function upsertStmt(env, acct, p, importId, ts, by, mode) {
   const hasRaw = p.raw != null;
   const cols = ['account_id'].concat(PRODUCT_COLS, ['import_id', 'created_at', 'updated_at', 'updated_by'], hasRaw ? ['raw'] : []);
   const vals = [acct].concat(PRODUCT_COLS.map((c) => p[c] == null ? null : p[c]), [importId == null ? null : importId, ts, ts, by || null], hasRaw ? [String(p.raw).slice(0, 30000)] : []);
-  const sets = PRODUCT_COLS.filter((c) => c !== 'jan').map((c) => c + '=excluded.' + c).concat(['updated_at=excluded.updated_at', 'updated_by=excluded.updated_by'], hasRaw ? ['raw=excluded.raw', 'import_id=excluded.import_id'] : []).join(', ');
+  // merge … SalonPro（商品マスタの親）からの上書き。届いた値が空の項目は今の値を残す（相手の CSV に無い・空の欄で、
+  //   こちらで入れた内容量・説明・メーカーなどを消さない）。価格は税区分・税率・税抜・税込を組で、内容量は単位と組で扱う
+  const keep = (c) => c + '=CASE WHEN excluded.' + c + " IS NULL OR excluded." + c + "='' THEN " + c + ' ELSE excluded.' + c + ' END';
+  const PRICE = ['price', 'tax_included', 'tax_rate', 'price_ex', 'price_in'];
+  const colSet = (c) => {
+    if (mode !== 'merge') return c + '=excluded.' + c;
+    if (PRICE.indexOf(c) >= 0) return c + '=CASE WHEN excluded.price_ex IS NULL AND excluded.price_in IS NULL THEN ' + c + ' ELSE excluded.' + c + ' END';
+    if (c === 'unit') return 'unit=CASE WHEN excluded.amount IS NULL THEN unit ELSE excluded.unit END';
+    if (c === 'jan_valid') return 'jan_valid=excluded.jan_valid';
+    return keep(c);
+  };
+  const sets = PRODUCT_COLS.filter((c) => c !== 'jan').map(colSet).concat(['updated_at=excluded.updated_at', 'updated_by=excluded.updated_by'], hasRaw ? ['raw=excluded.raw', 'import_id=excluded.import_id'] : []).join(', ');
   return env.DB.prepare(
     'INSERT INTO pim_products(' + cols.join(',') + ') VALUES(' + cols.map(() => '?').join(',') + ') ' +
     (mode === 'insert_only' ? 'ON CONFLICT(account_id, jan) DO NOTHING' : 'ON CONFLICT(account_id, jan) DO UPDATE SET ' + sets)

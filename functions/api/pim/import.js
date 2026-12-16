@@ -65,7 +65,7 @@ export async function commitProducts(context, account, by, b) {
       const p = applyDict(dict, sanitizeProduct(r));
       // 元CSVの1行（見出し→値）。「菊池CSVの形＋画像」で出すために、そのまま保管する
       if (r && r._raw && typeof r._raw === 'object') { try { p.raw = JSON.stringify(r._raw); } catch (e) { /* */ } }
-      const mode = r && r._mode === 'overwrite' ? 'upsert' : (r && r._mode === 'update' ? 'update' : (r && r._mode === 'fill' ? 'fill' : 'insert_only'));
+      const mode = r && r._mode === 'overwrite' ? 'upsert' : (r && r._mode === 'merge' ? 'merge' : (r && r._mode === 'update' ? 'update' : (r && r._mode === 'fill' ? 'fill' : 'insert_only'))); // merge … SalonPro の商品マスタで上書き（空の項目は今の値を残す）
       return { p, mode };
     }).filter((x) => x.p.jan && janShapeOk(x.p.jan) && (x.p.name || x.mode === 'fill')); // 空欄埋めは商品名が無い行（JAN＋写真だけ）も可
     // 保存（新規のつもりのものは「無いときだけ」。changes=0 なら他の人が先に入れている）
@@ -196,11 +196,13 @@ export async function commitProducts(context, account, by, b) {
       const jn = cleanJan(is.jan || '').slice(0, 14), msg = String(is.message || '').slice(0, 1000);
       // 同じ取り込みで同じ注意がもうあれば積まない（返事が届かずに同じ分を送り直したとき、注意が二重にならないように）
       return env.DB.prepare(
-        'INSERT INTO pim_issues(account_id, ts, import_id, kind, jan, message, existing, incoming) SELECT ?,?,?,?,?,?,?,? WHERE ? IS NULL OR NOT EXISTS (SELECT 1 FROM pim_issues WHERE account_id=? AND import_id=? AND kind=? AND jan=? AND message=?)'
+        'INSERT INTO pim_issues(account_id, ts, import_id, kind, jan, message, existing, incoming) SELECT ?,?,?,?,?,?,?,? WHERE (? IS NULL OR NOT EXISTS (SELECT 1 FROM pim_issues WHERE account_id=? AND import_id=? AND kind=? AND jan=? AND message=?))' +
+        // ファイル内の重複・似た名前は、同じ JAN の未解決の注意がもうあれば積まない（SalonPro からの全件の連携のたびに積み増さない）
+        " AND NOT (? IN ('dup_file','similar_name') AND EXISTS (SELECT 1 FROM pim_issues WHERE account_id=? AND kind=? AND jan=? AND status='open'))"
       ).bind(acct, ts, importId, kind, jn, msg,
         is.existing ? snapJson(is.existing) : null,
         is.incoming ? JSON.stringify(is.incoming).slice(0, 60000) : null,
-        importId, acct, importId, kind, jn, msg);
+        importId, acct, importId, kind, jn, msg, kind, acct, kind, jn);
     });
     for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
     if (importId) {
@@ -220,7 +222,7 @@ export async function commitProducts(context, account, by, b) {
         }
       }
     }
-    return { ok: true, inserted, updated, conflicts, filled, unchanged, unknown: unknownJans.length, unknown_jans: unknownJans.slice(0, 50), issues: issues.length };
+    return { ok: true, inserted, updated, conflicts, conflict_jans: conflictJans.slice(0, 500), filled, unchanged, unknown: unknownJans.length, unknown_jans: unknownJans.slice(0, 50), issues: issues.length };
 }
 
 export async function onRequestPost(context) {

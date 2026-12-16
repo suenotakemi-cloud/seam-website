@@ -580,7 +580,7 @@
       var sp = new URLSearchParams(location.search), q = sp.get('jan');
       if (sp.get('back') === 'list') { $('btnBackList').hidden = false; $('btnBackList').style.display = 'inline-block'; } // PC の商品一覧から来た → 戻るボタンを出す（a 要素は inline なので display を明示）
       if (q) lookup(q); else show('scr-scan');
-      updateOutbox(); flushOutbox(); showInstall(); loadRefs(true);
+      updateOutbox(); flushOutbox(); showInstall(); loadRefs(true); C.warmWebp(); // webp を画面だけで作れない端末は、変換部品を先に読み込んでおく（電波が切れても撮れるように）
     }).catch(handleErr);
   }
   // ── ホーム画面に追加（PWA）──
@@ -599,6 +599,8 @@
   $('installNo').addEventListener('click', function () { try { localStorage.setItem('seam_pim_install_no', '1'); } catch (e) { /* */ } $('install').hidden = true; });
   // ── 担当者（一覧があるときは名前をタップして選ぶ。PIN 付きなら確認）──
   var ST = { list: [], required: false, pending: null, resolve: null };
+  // 担当者を決めた・替えたら、担当ブランド（撮影キューの「自分の担当だけ」）も読み直す（共用のスマホで前の人の担当のままだった）
+  function setStaffNow(name, token) { var was = C.Auth.user(); C.Auth.setStaff(name, token); if (was !== C.Auth.user() && C.Auth.get()) loadMyAssign().then(function () { return loadQueue(); }).catch(function () { /* */ }); }
   function ensureStaff(force) {
     return api('staff').then(function (j) {
       ST.list = (j.ok && j.staff) ? j.staff.filter(function (x) { return x.active; }) : []; ST.required = !!(j.ok && j.required);
@@ -635,7 +637,7 @@
     api('staff', { method: 'POST', body: { action: 'verify', id: st.id, pin: pin } }).then(function (j) {
       $('staffPinOk').disabled = false;
       if (!j.ok) { $('staffErr').textContent = j.message || '確認できませんでした'; return; }
-      C.Auth.setStaff(st.name, j.staff_token);
+      setStaffNow(st.name, j.staff_token);
       closeStaffPicker(true);
       toast(st.name + ' さんとして登録します');
     }).catch(function (e) { $('staffPinOk').disabled = false; if (e && e.auth) handleErr(e); else $('staffErr').textContent = (e && e.message) || '通信に失敗しました'; });
@@ -643,7 +645,7 @@
   function closeStaffPicker(ok) { $('staffPick').hidden = true; var r = ST.resolve; ST.resolve = null; if (r) r(ok); if ($('scr-scan').classList.contains('active') && $('login').hidden && $('settings').hidden) startScan(); }
   $('staffPinOk').addEventListener('click', function () { if (!ST.pending) return; var pin = $('staffPin').value.trim(); if (!pin) { $('staffErr').textContent = 'PIN を入れてください'; return; } verifyStaff(ST.pending, pin); });
   $('staffPin').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('staffPinOk').click(); });
-  $('staffFreeOk').addEventListener('click', function () { var n = $('staffFreeIn').value.trim(); if (!n) { $('staffErr').textContent = '担当者名を入れてください'; return; } C.Auth.setStaff(n, ''); closeStaffPicker(true); });
+  $('staffFreeOk').addEventListener('click', function () { var n = $('staffFreeIn').value.trim(); if (!n) { $('staffErr').textContent = '担当者名を入れてください'; return; } setStaffNow(n, ''); closeStaffPicker(true); });
   $('staffFreeIn').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('staffFreeOk').click(); });
   $('staffCancel').addEventListener('click', function () { if (!C.Auth.user()) return; closeStaffPicker(false); });
   $('btnStaffSwitch').addEventListener('click', function () { $('settings').hidden = true; ensureStaff(true).then(function () { $('setUser').value = C.Auth.user(); }).catch(handleErr); });
@@ -661,7 +663,7 @@
     C.Auth.login(id, pw, $('remember').checked).then(function (j) {
       $('btnLogin').disabled = false;
       if (!j.ok) { $('loginErr').textContent = j.message || 'ログインできません'; return; }
-      C.Auth.setStaff($('userIn').value.trim(), '');
+      setStaffNow($('userIn').value.trim(), '');
       $('keyIn').value = '';
       loadStatus().then(function () { $('login').hidden = true; return ensureStaff(); }).then(function () { todayCount(0); recent(null); loadQueue().catch(function () { /* */ }); show('scr-scan'); }).catch(handleErr);
     }).catch(function () { $('btnLogin').disabled = false; $('loginErr').textContent = '通信に失敗しました'; });
@@ -696,7 +698,7 @@
   });
   $('btnSetSave').addEventListener('click', function () {
     var u = $('setUser').value.trim(); if (!u) { $('setErr').textContent = '担当者名を入れてください'; return; }
-    if (!ST.required && u !== C.Auth.user()) C.Auth.setStaff(u, '');
+    if (!ST.required && u !== C.Auth.user()) setStaffNow(u, '');
     $('settings').hidden = true; if ($('scr-scan').classList.contains('active')) startScan();
   });
   $('btnLogout2').addEventListener('click', function () {
@@ -1264,7 +1266,13 @@
     });
     if (targets.length < list.length) toast('空き枠が足りないため ' + (list.length - targets.length) + '枚は入れませんでした', true);
     var chain = Promise.resolve();
-    targets.forEach(function (t, i) { chain = chain.then(function () { return uploadOne(list[i], t, t === 'auto' ? guessSlot() : t); }); });
+    var jan0 = p.jan, stopped = false;
+    // 1 枚ずつ順に送る。途中で別の商品を開いた・スキャンに戻ったら、残りは送らない（別の商品の写真として登録しない）
+    targets.forEach(function (t, i) { chain = chain.then(function () {
+      if (stopped) return;
+      if (!state.product || state.product.jan !== jan0) { stopped = true; toast((targets.length - i) + ' 枚は、別の画面へ移ったため登録しませんでした（' + jan0 + ' を開き直して選び直してください）', true); return; }
+      return uploadOne(list[i], t, t === 'auto' ? guessSlot() : t);
+    }); });
   }
   // 画面上の仮の枠番号（表示用。確定はサーバ）
   function guessSlot() { var by = {}; (state.product.images || []).forEach(function (im) { by[im.slot] = 1; }); for (var s = 1; s <= 5; s++) if (!by[s] && !state.busy[s]) return s; return 5; }
@@ -1485,7 +1493,7 @@
     }
   }
   $('shShutter').addEventListener('click', shoot);
-  $('shRetake').addEventListener('click', function () { clearTimeout(SH.cdTimer); SH.cdTimer = null; SH.canvas = null; $('shooter').classList.remove('preview'); });
+  $('shRetake').addEventListener('click', function () { clearTimeout(SH.cdTimer); SH.cdTimer = null; SH.canvas = null; $('shooter').classList.remove('preview'); if (!SH.stream) startShooterCam(); }); // 確認中にアプリを離れてカメラが止まっていたら、つけ直す
   $('shUse').addEventListener('click', function () {
     clearTimeout(SH.cdTimer); SH.cdTimer = null;
     var canvas = SH.canvas; if (!canvas || !state.product) return;
@@ -1494,9 +1502,9 @@
     var target = byslot[slot] ? slot : 'auto', showSlot = byslot[slot] ? slot : guessSlot();
     var filledAfter = Object.keys(byslot).length + Object.keys(state.busy).length + 1;
     uploadCanvas(canvas, target, showSlot);
-    if (SH.burst && !byslot[slot] && filledAfter < 5) { SH.canvas = null; $('shooter').classList.remove('preview'); SH.slot = guessSlot(); renderGuide(); return; } // 次の枠へそのまま続ける
+    if (SH.burst && !byslot[slot] && filledAfter < 5) { SH.canvas = null; $('shooter').classList.remove('preview'); SH.slot = guessSlot(); renderGuide(); if (!SH.stream) startShooterCam(); return; } // 次の枠へそのまま続ける
     closeShooter();
-    if (SH.burst && filledAfter >= 5 && Q.on) { toast('5枚そろい → 送信が終わったら次の商品へ'); whenIdle(function () { if (Q.on && state.product) $('btnNext').click(); }); }
+    if (SH.burst && filledAfter >= 5 && Q.on) { toast('5枚そろい → 送信が終わったら次の商品へ'); var autoJan = state.product.jan; whenIdle(function () { if (Q.on && state.product && state.product.jan === autoJan) $('btnNext').click(); }); } // 待っている間に自分で次へ進んだら、もう一度は押さない（1 商品飛ばしていた）
   });
   function whenIdle(fn) { var t = setInterval(function () { if (!Object.keys(state.busy).some(function (k) { return !state.busy[k].pending; })) { clearInterval(t); fn(); } }, 400); setTimeout(function () { clearInterval(t); }, 120000); }
   $('shBurst').addEventListener('click', function () { SH.burst = !SH.burst; try { localStorage.setItem('seam_pim_burst', SH.burst ? '1' : '0'); } catch (e) { /* */ } renderGuide(); toast(SH.burst ? '連写: 撮ったら1秒で自動登録 → 次の枠へ。5枚で次の商品へ' : '連写を切りました'); });
@@ -1571,10 +1579,11 @@
       if (j && j.ok) todayCount(1); else if (j) toast('送信待ちの写真（' + it.fields.jan + '）は登録できませんでした: ' + (j.message || j.reason), true);
     }).then(function (n) { flushing = false; updateOutbox(); if (n) toast('送信待ちの写真 ' + n + ' 枚を送りました'); }).catch(function (e) { flushing = false; if (e && (e.auth || e.staff)) handleErr(e); });
   }
-  window.addEventListener('online', flushOutbox);
+  window.addEventListener('online', function () { C.warmWebp(); flushOutbox(); });
   setInterval(flushOutbox, 20000);
   function afterUpload(j, jan, showSlot) {
-    delete state.busy[showSlot]; bumpLocal();
+    if (state.product && state.product.jan === jan) delete state.busy[showSlot]; // 別の商品を開いていたら、その商品の「送信中」の印は消さない
+    bumpLocal();
     if (j && j.ok && j.stale_replace) toast('差し替えるつもりの写真が他の人に変えられていたので、上書きせず追加として登録しました（要らなければ消してください）', true);
     if (!state.product || state.product.jan !== jan) { // 送っている間に別の商品へ移った
       if (j.ok) { todayCount(1); toast(jan + ' の ' + j.slot + '枚目を保存しました'); } else toast(jan + ': ' + (j.message || '保存できませんでした'), true);
@@ -1610,17 +1619,25 @@
     $('eMaker').value = p.maker || ''; $('eBrand').value = p.brand || ''; $('eSku').value = p.sku || '';
     box.classList.add('open');
   });
+  // 数の欄（価格・内容量）: 全角の数字・カンマ・円記号も読む。数として読めなければ NaN（保存を止めて知らせる）
+  function numIn(v, isInt) {
+    var t = String(v == null ? '' : v).replace(/[０-９．，－]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).replace(/[,，\s円¥￥]/g, '').trim();
+    if (t === '') return null;
+    if (!/^-?\d+(\.\d+)?$/.test(t)) return NaN;
+    return isInt ? Math.round(Number(t)) : Number(t);
+  }
   $('btnEditCancel').addEventListener('click', function () { $('editBox').classList.remove('open'); });
   $('btnSave').addEventListener('click', function () {
     var p = state.product;
     var body = Object.assign({}, p, {
-      name: $('eName').value.trim(), price: $('ePrice').value.trim() === '' ? null : parseInt($('ePrice').value.replace(/[^0-9]/g, ''), 10),
+      name: $('eName').value.trim(), price: numIn($('ePrice').value, true),
       tax_included: $('eTaxIn').classList.contains('on') ? 1 : 0, price_ex: null, price_in: null,
-      amount: $('eAmount').value.trim() === '' ? null : parseFloat($('eAmount').value), unit: $('eUnit').value,
+      amount: numIn($('eAmount').value), unit: $('eUnit').value,
       maker: $('eMaker').value.trim(), brand: $('eBrand').value.trim(), sku: $('eSku').value.trim(),
       expected_updated_at: p.updated_at, // 見ていた時点より後に他の人が更新していたら 409（上書き事故の防止）
     });
     if (!body.name) { toast('商品名は必須です', true); return; }
+    if (Number.isNaN(body.price) || Number.isNaN(body.amount)) { toast('価格・内容量は数字で入れてください（例: 1980）', true); return; }
     bumpLocal(); api('products', { method: 'PUT', body: body }).then(function (j) { bumpLocal();
       if (!j.ok) {
         if (j.status === 409 && j.product) { toast(j.message || '他の人が先に更新しました', true); openProduct(j.product); return; }
@@ -1644,12 +1661,13 @@
     var name = $('nName').value.trim(); if (!name) { toast('商品名を入れてください', true); return; }
     var body = {
       jan: state.newJan, name: name,
-      price: $('nPrice').value.trim() === '' ? null : parseInt($('nPrice').value.replace(/[^0-9]/g, ''), 10),
+      price: numIn($('nPrice').value, true),
       tax_included: $('nTaxIn').classList.contains('on') ? 1 : 0, tax_rate: 10,
-      amount: $('nAmount').value.trim() === '' ? null : parseFloat($('nAmount').value), unit: $('nUnit').value,
+      amount: numIn($('nAmount').value), unit: $('nUnit').value,
       maker: $('nMaker').value.trim(), sku: $('nSku').value.trim(), source: state.newJan === 'auto' ? '仮コード（スマホ）' : 'スマホ登録',
       insert_only: 1, // 同じ JAN を別の人が同時に登録していたら、上書きせずその内容を表示する
     };
+    if (Number.isNaN(body.price) || Number.isNaN(body.amount)) { toast('価格・内容量は数字で入れてください（例: 1980）', true); return; }
     api('products', { method: 'PUT', body: body }).then(function (j) {
       if (!j.ok) {
         if (j.status === 409 && j.product) { toast(j.message || '他の人が先に登録しました', true); openProduct(j.product); return; }
@@ -1678,7 +1696,9 @@
       if (Q.mode === 'noimg') { PACE.remaining = j.total; todayCount(0); }
       var sel = $('qMaker'); var cur = sel.value;
       sel.innerHTML = '<option value="">メーカー: すべて（' + j.total + '）</option>' + j.makers.map(function (m) { return '<option value="' + esc(m.maker) + '">' + esc(m.maker) + '（' + m.n + '）</option>'; }).join('');
-      sel.value = Q.maker; if (sel.value !== Q.maker) { Q.maker = ''; }
+      // 選んでいるメーカーが一覧に無い（この種類では 0 件など）ときも、選んだまま見せる（表示は「すべて」なのに中身は絞られたまま、にしない）
+      if (Q.maker && !j.makers.some(function (m) { return m.maker === Q.maker; })) sel.insertAdjacentHTML('beforeend', '<option value="' + esc(Q.maker) + '">' + esc(Q.maker) + '（' + j.total + '）</option>');
+      sel.value = Q.maker;
       $('qList').innerHTML = j.items.slice(0, 8).map(function (it) {
         return '<div class="it" data-jan="' + esc(it.jan) + '"><div class="th" style="display:flex;align-items:center;justify-content:center;font-size:11px;color:#b9b0a4">' + it.image_count + '枚</div><div class="nm">' + esc(it.name) + '<small>' + esc(it.maker || '') + (it.brand ? ' ・ ' + esc(it.brand) : '') + (it.retake && it.retake.length ? ' ・ 撮り直し ' + it.retake.map(function (r) { return r.slot + '枚目'; }).join('/') : '') + '</small></div></div>';
       }).join('') || '<div class="small">この条件の商品はありません（すべて撮影済み）</div>';
