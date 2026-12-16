@@ -780,34 +780,71 @@
     }).catch(function () { /* */ });
   }
   function csvCell(v) { var t = v == null ? '' : String(v); return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; }
+  // SalonPro の「更新日時」を時刻（ミリ秒）に。タイムゾーンが無ければ日本時間とみなす。読めなければ NaN
+  function mstTime(s) {
+    var m = /^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/.exec(String(s || '').trim());
+    if (!m) return NaN;
+    var tz = m[7] || '+09:00'; if (tz !== 'Z' && tz.indexOf(':') < 0) tz = tz.slice(0, 3) + ':' + tz.slice(3);
+    var iso = m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2) + 'T' + ('0' + (m[4] || '0')).slice(-2) + ':' + (m[5] || '00') + ':' + (m[6] || '00') + (tz === 'Z' ? 'Z' : tz);
+    return Date.parse(iso);
+  }
+  // 次の差分の起点を選ぶ: 保存できた行の更新日時のうち、保存できなかった行（登録できない・保留・先に登録されていた）のどれよりも前で、
+  //   いちばん新しいもの。値は SalonPro から届いた書き方のまま返す（updated_since にそのまま渡す）。未来の日時（入力ミス）は使わない
+  function mstPickSince(saved, unsaved) {
+    var lim = Date.now() + 3600000, minUn = Infinity, best = null, bestT = -Infinity;
+    unsaved.forEach(function (u) { var t = mstTime(u); if (!isNaN(t) && t < minUn) minUn = t; });
+    saved.forEach(function (u) { var t = mstTime(u); if (!isNaN(t) && t <= lim && t < minUn && t > bestT) { bestT = t; best = u; } });
+    return best;
+  }
   function fetchMaster(diff) {
     if (S.committing) { toast('保存中です。終わってから押してください', true); return; }
     var bA = $('btnMstAll'), bD = $('btnMstDiff'); bA.disabled = bD.disabled = true;
-    $('mstInfo').textContent = 'SalonPro から受け取っています…（全件は 1 分ほどかかることがあります）';
-    api('master', { method: 'POST', body: { action: 'fetch', since: diff ? S.mstLast : '' } }).then(function (r) {
-      if (!r.ok) { toast(r.message || '受け取れませんでした', true); $('mstInfo').textContent = r.message || ''; return; }
-      var rows = N.parseCsv(String(r.csv || '').replace(/^\uFEFF/, ''), ',');
-      if (!rows.length) { toast('SalonPro から商品が届きませんでした', true); return; }
-      var hr = N.findHeaderRow(rows), head = rows[hr].map(function (h) { return String(h || '').trim(); });
-      // 後ろに付く「商品ID」「状態」「更新日時」を外す（見出しを今の商品 CSV と同じにして、列合わせの記憶をそのまま当てる）
-      var tail = {}; ['商品ID', '状態', '更新日時'].forEach(function (nm) { var ix = head.lastIndexOf(nm); if (ix >= head.length - 3) tail[nm] = ix; });
-      var drop = Object.keys(tail).map(function (k) { return tail[k]; });
-      var janCol = N.guessMapping(rows[hr]).jan;
-      var deleted = [], maxUpd = '';
-      var body = rows.slice(hr + 1).filter(function (row) {
-        if (tail['更新日時'] != null) { var u = String(row[tail['更新日時']] || '').trim(); if (u > maxUpd) maxUpd = u; }
-        if (tail['状態'] != null && String(row[tail['状態']] || '').trim() === '削除') { deleted.push(janCol != null ? String(row[janCol] || '') : ''); return false; } // SalonPro で削除した商品は入れない（こちらでは消さない）
-        return row.some(function (c) { return String(c || '').trim() !== ''; });
+    var since = diff ? S.mstLast : '';
+    var head = null, body = [], pages = 0, seen = {};
+    $('mstInfo').textContent = 'SalonPro から受け取っています…';
+    // 1 ページずつ取りに行く（続きは cursor）。件数は CSV を読んで数える（セルの中の改行で数え違えない）
+    var page = function (cursor) {
+      return api('master', { method: 'POST', body: { action: 'fetch', since: since, cursor: cursor || '' } }).then(function (r) {
+        if (!r.ok) throw { message: r.message || '受け取れませんでした' };
+        var rows = N.parseCsv(String(r.csv || '').replace(/^﻿/, ''), ',');
+        var hr = rows.length ? N.findHeaderRow(rows) : 0, data = rows.slice(hr + 1).filter(function (row) { return row.some(function (c) { return String(c || '').trim() !== ''; }); });
+        if (!head && rows.length) head = rows[hr];
+        body = body.concat(data); pages++;
+        $('mstInfo').textContent = 'SalonPro から受け取っています… ' + body.length + ' 件';
+        var next = r.cursor;
+        if (next && data.length && !seen[next] && pages < 40) { seen[next] = 1; return page(next); }
+        if (!next && data.length >= (r.page_size || 5000)) throw { message: 'SalonPro から ' + data.length + ' 件が返り、続きの取り方が分かりませんでした（全件を受け取れていない可能性があるので、取り込みを止めました）。杉本さんに続きの取り方（cursor の返し方）を確かめてください' };
+        if (next && pages >= 40) throw { message: '商品が多すぎて一度に受け取れませんでした（' + body.length + ' 件まで）。「前回からの差分」で取り込んでください' };
       });
-      if (!body.length) { toast(diff ? '前回から SalonPro で変わった商品はありません' + (deleted.length ? '（削除 ' + deleted.length + ' 件）' : '') : 'SalonPro に商品がありません'); $('mstInfo').textContent = '変わった商品はありません'; if (diff && maxUpd) api('master', { method: 'POST', body: { action: 'done', synced_at: maxUpd } }).catch(function () { /* */ }); return; }
+    };
+    page('').then(function () {
+      if (!head) { toast('SalonPro から商品が届きませんでした', true); $('mstInfo').textContent = ''; return; }
+      var h = head.map(function (x) { return String(x || '').trim(); }), n = h.length;
+      // 後ろに付く「商品ID」「状態」「更新日時」を探す（後ろ 3 列の中で、名前の頭が合うもの。「状態（公開／非表示…）」のような書き方でも見つける）
+      var tail = {}; ['商品ID', '状態', '更新日時'].forEach(function (nm) { for (var i = n - 1; i >= Math.max(0, n - 3); i--) if (h[i].indexOf(nm) === 0) { tail[nm] = i; break; } });
+      if (tail['更新日時'] == null || tail['状態'] == null) { toast('SalonPro の商品マスタに「状態」「更新日時」の列が見つかりませんでした。取り込みを止めました（杉本さんに列名を確かめてください）', true); $('mstInfo').textContent = ''; return; }
+      var drop = Object.keys(tail).map(function (k) { return tail[k]; });
+      var janCol = N.guessMapping(head).jan;
+      var deleted = [], delUpd = [], rowUpd = [];
+      var rows = body.filter(function (row) {
+        var u = String(row[tail['更新日時']] || '').trim();
+        if (String(row[tail['状態']] || '').trim().indexOf('削除') === 0) { deleted.push(janCol != null ? N.normalizeJan(String(row[janCol] || '')).jan || String(row[janCol] || '') : ''); delUpd.push(u); return false; } // SalonPro で削除した商品は入れない（こちらでは消さない）
+        rowUpd.push(u); // 取り込みの表の i 行目 ↔ rowUpd[i]（空行は先に外してあるので並びが合う）
+        return true;
+      });
+      if (!rows.length) {
+        toast(diff ? '前回から SalonPro で変わった商品はありません' + (deleted.length ? '（削除 ' + deleted.length + ' 件）' : '') : 'SalonPro に商品がありません');
+        $('mstInfo').textContent = '変わった商品はありません';
+        var at0 = mstPickSince(delUpd, []); if (at0 && (!diff || mstTime(at0) > mstTime(S.mstLast))) api('master', { method: 'POST', body: { action: 'done', synced_at: at0 } }).then(function () { loadMaster(true); }).catch(function () { /* */ });
+        return;
+      }
       var keep = function (row) { return row.filter(function (c, i) { return drop.indexOf(i) < 0; }); };
-      var text = '\uFEFF' + [keep(rows[hr])].concat(body.map(keep)).map(function (row) { return row.map(csvCell).join(','); }).join('\r\n') + '\r\n';
+      var text = '﻿' + [keep(head)].concat(rows.map(keep)).map(function (row) { return row.map(csvCell).join(','); }).join('\r\n') + '\r\n';
       var d = new Date(), stamp = d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2) + '_' + ('0' + d.getHours()).slice(-2) + ('0' + d.getMinutes()).slice(-2);
       var file = new File([text], 'SalonPro商品マスタ_' + (diff ? '差分_' : '全件_') + stamp + '.csv', { type: 'text/csv' });
-      readFile(file, null, { maxUpdated: maxUpd, deleted: deleted, diff: !!diff });
-      $('mstInfo').textContent = 'SalonPro から ' + body.length + ' 件を受け取りました' + (deleted.length ? '。SalonPro で削除された商品 ' + deleted.length + ' 件は取り込みません（こちらの商品は消していません。要らなければ商品一覧で削除してください: ' + deleted.filter(Boolean).slice(0, 10).join('、') + (deleted.length > 10 ? ' ほか' : '') + '）' : '') + '。下の手順で確かめて保存してください';
-      setTimeout(function () { if (!$('optSource').value) $('optSource').value = 'SalonPro'; }, 0);
-    }).catch(function (e) { handleErr(e); $('mstInfo').textContent = ''; }).then(function () { loadMaster(true); }); // ボタンだけ戻す（受け取った件数・削除の案内は残す）
+      readFile(file, null, { rowUpd: rowUpd, delUpd: delUpd, diff: !!diff, since: since });
+      $('mstInfo').textContent = 'SalonPro から ' + rows.length + ' 件を受け取りました' + (deleted.length ? '。SalonPro で削除された商品 ' + deleted.length + ' 件は取り込みません（こちらの商品は消していません。要らなければ商品一覧で削除してください: ' + deleted.filter(Boolean).slice(0, 10).join('、') + (deleted.length > 10 ? ' ほか' : '') + '）' : '') + '。下の手順で確かめて保存してください';
+    }).catch(function (e) { if (e && (e.auth || e.setup || e.staff)) handleErr(e); else toast((e && e.message) || '受け取れませんでした', true); $('mstInfo').textContent = (e && e.message) || ''; }).then(function () { loadMaster(true); });
   }
   $('btnMstAll').addEventListener('click', function () { fetchMaster(false); });
   $('btnMstDiff').addEventListener('click', function () { fetchMaster(true); });
@@ -890,7 +927,8 @@
       if (o.taxIncluded != null) $('optTax').value = o.taxIncluded ? '1' : '0';
       if (o.taxRate != null) $('optRate').value = o.taxRate;
       if (t.source && !$('optSource').value) $('optSource').value = t.source;
-      var r = document.querySelector('input[name=impType][value="' + (t.kind === 'update' || t.kind === 'fill' ? t.kind : 'normal') + '"]'); if (r) { r.checked = true; syncTypeUi(); }
+      var r = document.querySelector('input[name=impType][value="' + (!S.sync && (t.kind === 'update' || t.kind === 'fill') ? t.kind : 'normal') + '"]'); if (r) { r.checked = true; syncTypeUi(); } // SalonPro からの連携はいつも通常の取り込み（記憶が「更新取り込み」でも、一部の列だけにしない）
+      if (S.sync) $('optSource').value = 'SalonPro';
       if (Array.isArray(o.fields) && o.fields.length) Array.prototype.forEach.call($('updFields').querySelectorAll('input'), function (c) { c.checked = o.fields.indexOf(c.getAttribute('data-f')) >= 0; });
       if (o.fillNew != null) $('fillNew').checked = !!o.fillNew;
       $('tplNote').hidden = false; $('tplNote').innerHTML = '<span class="tag ok">前回の設定を適用</span> ' + esc((t.ts || '').slice(0, 10)) + ' に取り込んだ「' + esc(t.filename || '') + '」と同じ見出しなので、列合わせ・税区分・送り元をそのまま当てました。違っていれば直してください。';
@@ -1410,14 +1448,14 @@
           issues.push({ kind: 'dup_db', jan: jan, message: '登録済み「' + S.dbExisting[jan].name + '」と届いた「' + p.name + '」が同じ JAN ' + jan + ' です。どちらを残すか決めてください', existing: S.dbExisting[jan], incoming: p });
           skipped++; return;
         }
-        toSave.push(Object.assign({}, p, { _mode: 'overwrite' })); return;
+        toSave.push(Object.assign({}, p, { _mode: S.sync ? 'merge' : 'overwrite' })); return; // SalonPro からは、空の欄で今の値を消さない上書き
       }
       // 照合時に無かったもの。保存時にも「無いときだけ入れる」= 別の人が同時に取り込んで先に入っていたら注意に回る
       toSave.push(Object.assign({}, p, { _mode: 'new' }));
     });
     var invalid = S.items.filter(function (i) { return !rowOk(i); }).length;
     var simChk = $('simIssue');
-    if (S.similar.length && (!simChk || simChk.checked) && impType() !== 'fill') {
+    if (S.similar.length && (!simChk || simChk.checked) && impType() !== 'fill' && !S.sync) { // SalonPro からの連携では似た名前の注意は積まない（親の SalonPro 側の内容。連携のたびに積み増さない）
       S.similar.slice(0, 300).forEach(function (g) {
         var names = g.items.map(function (it) { return 'JAN ' + it.product.jan + '「' + it.product.name + '」'; }).concat((g.hits || []).map(function (h) { return '登録済み JAN ' + h.jan + '「' + h.name + '」'; }));
         issues.push({ kind: 'similar_name', jan: g.items[0].product.jan, message: '商品名がほぼ同じなのに JAN が違います: ' + names.join(' / ') + '。表記ゆれ（二重登録）か別商品かを確認してください', incoming: g.items.map(function (it) { return it.product; }).concat(g.hits || []) });
@@ -1448,7 +1486,7 @@
     var log = $('commitLog'); log.hidden = false; log.textContent = '';
     var prog = $('commitProg'); prog.hidden = false;
     var L = function (m) { log.textContent += m + '\n'; log.scrollTop = log.scrollHeight; };
-    var CH = 300, total = pl.toSave.length, done = 0, importId = null, ins = 0, upd = 0, conf = 0, filled = 0, unch = 0, unk = 0, unkJans = [];
+    var CH = 300, total = pl.toSave.length, done = 0, importId = null, ins = 0, upd = 0, conf = 0, filled = 0, unch = 0, unk = 0, unkJans = [], conflictJ = [];
     var isFill = impType() === 'fill';
     readMap();
     // 途中で失敗したあとにもう一度押したときは、同じ取り込みの続きから保存する（最初からやり直すと、保存済みの行が「先を越された」注意になり、注意も二重に積まれていた）
@@ -1467,7 +1505,7 @@
               var chunk = pl.toSave.slice(start, start + CH);
               return api('import', { method: 'POST', body: { action: 'commit', import_id: importId, products: chunk.map(function (p) { var q = Object.assign({}, p); delete q.images; return q; }), fields: impType() === 'update' ? updFields() : [], fill_new: isFill && $('fillNew').checked, issues: start === 0 ? pl.issues : [] } }).then(function (r) {
                 if (!r.ok) throw new Error(r.message || r.reason);
-                done += chunk.length; ins += r.inserted; upd += r.updated; conf += (r.conflicts || 0); filled += (r.filled || 0); unch += (r.unchanged || 0); unk += (r.unknown || 0); if (r.unknown_jans) unkJans = unkJans.concat(r.unknown_jans);
+                done += chunk.length; ins += r.inserted; upd += r.updated; conf += (r.conflicts || 0); filled += (r.filled || 0); unch += (r.unchanged || 0); unk += (r.unknown || 0); if (r.unknown_jans) unkJans = unkJans.concat(r.unknown_jans); if (r.conflict_jans) conflictJ = conflictJ.concat(r.conflict_jans);
                 prog.firstElementChild.style.width = Math.round(done / Math.max(1, total) * 100) + '%';
                 L('  ' + done + ' / ' + total + '  （' + (isFill ? '空欄を埋めた ' + (r.filled || 0) + '・変わらず ' + (r.unchanged || 0) + '・追加 ' + r.inserted + (r.unknown ? '・ベースに無い ' + r.unknown : '') : '追加 ' + r.inserted + '・更新 ' + r.updated) + (r.issues ? '・注意 ' + r.issues : '') + (r.conflicts ? '・同時登録で先を越された ' + r.conflicts : '') + '）');
               });
@@ -1489,7 +1527,19 @@
           L('完了: 追加 ' + ins + '件 / 更新 ' + upd + '件 / 注意 ' + (pl.issues.length + conf) + '件 / 登録できない行 ' + pl.invalid + '件' + (conf ? '\n※ ' + conf + '件は、取り込み中に別の人が同じ JAN を先に登録していたため上書きせず「注意」に回しました' : ''));
         }
         S.saveState = null; S.committing = false; S.committed = true;
-        if (S.sync && S.sync.maxUpdated) { var at = S.sync.maxUpdated; api('master', { method: 'POST', body: { action: 'done', synced_at: at } }).then(function () { loadMaster(true); }).catch(function () { /* 次の差分が少し多くなるだけ */ }); L('SalonPro の更新日時 ' + at + ' までを取り込みました（次の「前回からの差分」はここから）'); }
+        if (S.sync) {
+          // 次の差分の起点: 保存できた行の更新日時から選ぶ（登録できない行・保留（注意へ）・ファイル内の重複・保存中に先に登録されていた行は、
+          //   次の差分にもう一度出るように、それより前で止める）。「登録済みを残す」を選んだ行は、選んだ結果なので止めない
+          var savedJ = {}; pl.toSave.forEach(function (p) { savedJ[p.jan] = 1; }); conflictJ.forEach(function (j) { delete savedJ[j]; });
+          var sv = [], un = [];
+          S.items.forEach(function (it, i) {
+            var u = S.sync.rowUpd[i], j = it.product.jan; if (u == null) return;
+            if (rowOk(it) && j && (savedJ[j] || S.decisions[j] === 'keep_existing')) sv.push(u); else un.push(u);
+          });
+          var at = mstPickSince(sv.concat(S.sync.delUpd || []), un);
+          if (at && (!S.sync.diff || !S.sync.since || mstTime(at) > mstTime(S.sync.since))) { api('master', { method: 'POST', body: { action: 'done', synced_at: at } }).then(function () { loadMaster(true); }).catch(function () { /* 次の差分が少し多くなるだけ */ }); L('SalonPro の更新日時 ' + at + ' までを取り込みました（次の「前回からの差分」はここから）'); }
+          if (un.length) L('※ 保存しなかった行（登録できない・保留・先に登録されていた）' + un.length + ' 行は、次の「前回からの差分」にもう一度出ます');
+        }
         toast('保存しました'); $('commitState').textContent = '保存済み';
         if (S.inboxId) { api('inbox', { method: 'POST', body: { action: 'done', id: S.inboxId, import_id: importId } }).catch(function () { /* */ }); S.inboxId = null; }
         loadHistory(); loadMakers(); boot();

@@ -252,9 +252,12 @@
 - 商品マスタの**親は SalonPro**。商品の登録・変更は SalonPro で行い、この仕組みは PC「取り込み」タブの **「SalonPro から取り込む」** を押したときだけ受け取る（定期の自動実行はしない）。写真の撮影・検品・SalonPro への写真の送信は、これまでどおりこの仕組みで行う。
 - 準備: SalonPro の管理画面「サイト設定」→「外部連携（APIキー）」で、用途に **「商品画像の登録」と「商品マスタの読み取り」の両方** を選んだキーを発行し、PC「設定」タブの SalonPro のキーに貼る（写真の送信と同じキー 1 本で両方に使う）。画像だけのキーで押すと「このキーには『商品マスタの読み取り』がありません」と出る。
 - **全件** … SalonPro の商品マスタをすべて。**前回からの差分** … 前回の連携で受け取った「更新日時」のいちばん新しい値より後に変わった商品だけ（`updated_since`）。最初は全件。
-- 受け取った CSV は、いつもの取り込みの手順（2 列合わせ → 3 確認 → 4 重複 → 5 保存）にそのまま入る。見出しは今の商品 CSV と同じなので、列合わせの記憶がそのまま当たる（後ろに付く「商品ID」「状態」「更新日時」は外してから渡す）。**登録済みの商品は最初から「届いた方で上書き」** になっている（1 件ずつ変えることもできる）。保存が済んだら、次の差分の起点（`pim_accounts.master_synced_at`）を覚える。
+- 受け取った CSV は、いつもの取り込みの手順（2 列合わせ → 3 確認 → 4 重複 → 5 保存）にそのまま入る。見出しは今の商品 CSV と同じなので、列合わせの記憶がそのまま当たる（後ろに付く「商品ID」「状態」「更新日時」は外してから渡す）。**登録済みの商品は最初から「届いた方で上書き」** になっている（1 件ずつ変えることもできる）。この上書きは **SalonPro の欄が空なら今の値を残す**（`_mode:'merge'`。内容量・説明・メーカーなど、こちらで入れた値を SalonPro の空欄で消さない。価格は税区分・税率・税抜・税込を組で、内容量は単位と組で扱う）。列合わせの記憶が「更新取り込み」でも、連携はいつも通常の取り込みにする。
+- 保存が済んだら、次の差分の起点（`pim_accounts.master_synced_at`）を覚える。起点は **保存できた行の更新日時** から選び、保存できなかった行（登録できない・保留（注意へ）・ファイル内の重複で未選択・保存中に先に登録されていた）のどれよりも前で止める（それらが次の差分にもう一度出るように）。比べるのは文字ではなく日時（`2026/12/9 9:05` のような書き方でも）。値は SalonPro から届いた書き方のまま `updated_since` に渡す。未来の日時（入力ミス）は使わない。「全件」で取り込んだときは起点を置き直す（先に進みすぎた起点も戻る）。
+- 後ろの 3 列は名前の頭で探す（「状態（公開／非表示／廃番／削除）」「更新日時(JST)」のような書き方でも）。「状態」「更新日時」が見つからないときは取り込まずに止める。
+- 似た名前の注意は積まない。ファイル内の重複の注意は、同じ JAN の未解決の注意があれば積まない（全件の連携のたびに積み増さない）。
 - SalonPro で**削除**になった商品は取り込まず、件数と JAN を画面に出すだけ（写真が付いていることがあるので、こちらでは自動で消さない。要らなければ商品一覧で削除）。非表示・廃番の商品は、商品の内容として取り込む。
-- サーバ（`functions/api/pim/master.js`）が SalonPro の `GET /api/v1/products?format=csv&limit=5000` を呼び、`cursor`（応答ヘッダの `X-Next-Cursor` などか `Link: rel=next`）で続きを取ってつなぐ。続きの取り方が分からないのに 5000 件ちょうど返ったときは、全件を受け取れていない可能性があるので取り込みを止める。キーは画面に出さない。
+- サーバ（`functions/api/pim/master.js`）が SalonPro の `GET /api/v1/products?format=csv&limit=5000` を **1 ページずつ** 呼んで返し、画面が `cursor`（応答ヘッダの `X-Next-Cursor` などか `Link: rel=next`）を付けて続きを取りに行く（1.9 万件を Worker 1 回で持たない）。件数は CSV を読んで数える（セルの中の改行で数え違えない）。続きの取り方が分からないのに 5000 件返ったときは、全件を受け取れていない可能性があるので取り込みを止める。同じ cursor が続く・空のページでは止まる。キーは画面に出さない。
 
 ### W. SalonPro（EC）へ写真を送る（2026-09 追加）
 
@@ -362,7 +365,7 @@
 | POST | `/api/pim/import` | 取り込み（`action: check{jans, keys} / begin / commit / finish / rollback{import_id}`）。commit のたびに取り込み前の状態を残すので rollback で戻せる。`_mode:'fill'`（＋`fill_new`）は空欄だけ埋める（返り値 `filled / unchanged / unknown / unknown_jans`） |
 | GET/POST | `/api/pim/ack` | EC の受け取り確認（`{jans:[…]}`。連携キー可）／未反映の JAN 一覧 |
 | GET/POST | `/api/pim/stock` | 倉庫の在庫（X 節）。GET `?jan=` = その商品の在庫（並べ済み・`info` に取り込み日時など）／GET = 最後の取り込みの結果／POST `{action:'begin'}` → `{action:'rows', batch, rows}`（2000 行ずつ）→ `{action:'finish', batch, total, …}` で置き換え（連携キー不可） |
-| GET/POST | `/api/pim/master` | SalonPro の商品マスタ（Y 節）。GET = `{has_key, last_synced}`／POST `{action:'fetch', since?}` = SalonPro から CSV を受け取って返す／POST `{action:'done', synced_at}` = 次の差分の起点を覚える（連携キー不可） |
+| GET/POST | `/api/pim/master` | SalonPro の商品マスタ（Y 節）。GET = `{has_key, last_synced}`／POST `{action:'fetch', since?, cursor?}` = SalonPro から 1 ページ受け取って `{csv, cursor}` で返す／POST `{action:'done', synced_at}` = 次の差分の起点を覚える（連携キー不可） |
 | GET/POST | `/api/pim/push` | SalonPro（EC）へ写真を送る。GET = 状態と送信待ち／POST `{jans:[…]}` か `{all:true, limit}` で送信（毎回 `mode=replace`。連携キー不可）／`{action:'verify', jans?}` で「送れなかったもの」を SalonPro 側で確かめ直す |
 | GET/POST | `/api/pim/refs` | 撮影の見本（`action: set{kind,slot,jan,src_slot,scope} / delete{id}`） |
 | GET | `/api/pim/fetch?url=…` | 画像 URL の取り寄せ（CSV の「画像」列から写真を登録するとき。https の画像のみ・12MB まで・連携キー不可） |

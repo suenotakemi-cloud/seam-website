@@ -39,7 +39,7 @@ export async function onRequestGet({ request, env, data }) {
   const limit = Math.min(90, Math.max(1, parseInt(url.searchParams.get('limit') || '30', 10) || 30)); // D1 のバインド上限 100 に収める（retake の IN (...)）
 
   const where = ['p.account_id=?'], binds = [acct];
-  if (maker) { where.push('p.maker=?'); binds.push(maker); }
+  const mWhere = [], mBinds = []; // メーカーの一覧用（メーカーの絞り込み以外は、キューと同じ条件で数える）
   // 担当割り: brands=ブランド名をカンマ区切り（設定の担当者一覧で決めた「担当」）→ そのブランドだけ
   const brands = (url.searchParams.get('brands') || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 30);
   if (brands.length) { where.push('(' + brands.map(() => 'p.brand=? OR p.maker=?').join(' OR ') + ')'); brands.forEach((x) => binds.push(x, x)); }
@@ -48,6 +48,8 @@ export async function onRequestGet({ request, env, data }) {
   if (mode === 'noimg') where.push('p.image_count=0');
   else if (mode === 'few') where.push('p.image_count BETWEEN 1 AND 4');
   else where.push('EXISTS (SELECT 1 FROM pim_images i WHERE i.account_id=p.account_id AND i.jan=p.jan AND i.review=\'retake\')');
+  mWhere.push(...where); mBinds.push(...binds);
+  if (maker) { where.push('p.maker=?'); binds.push(maker); }
   const W = ' WHERE ' + where.join(' AND ');
   const total = await env.DB.prepare('SELECT COUNT(*) AS n FROM pim_products p' + W).bind(...binds).first();
 
@@ -72,6 +74,7 @@ export async function onRequestGet({ request, env, data }) {
     items.forEach((i) => { i.retake = by[i.jan] || []; });
   }
   const remaining = await env.DB.prepare('SELECT COUNT(*) AS n FROM pim_products p' + W2).bind(...binds2).first();
-  const makers = await env.DB.prepare('SELECT maker, COUNT(*) AS n FROM pim_products WHERE account_id=? AND image_count=0 AND maker<>\'\' GROUP BY maker ORDER BY n DESC LIMIT 60').bind(acct).all();
+  // メーカーの一覧も、選んだ種類（写真なし・1〜4枚・撮り直し）と担当の絞り込みで数える（以前は いつも「写真なし」で数えていた）
+  const makers = await env.DB.prepare('SELECT p.maker AS maker, COUNT(*) AS n FROM pim_products p WHERE ' + mWhere.join(' AND ') + ' AND p.maker<>\'\' GROUP BY p.maker ORDER BY n DESC LIMIT 60').bind(...mBinds).all();
   return json({ ok: true, mode, maker, total: total ? total.n : 0, remaining: remaining ? remaining.n : 0, items, makers: makers.results || [] });
 }
