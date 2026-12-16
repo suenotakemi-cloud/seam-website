@@ -188,7 +188,7 @@ export async function commitProducts(context, account, by, b) {
       for (const x of products) {
         if (x.mode !== 'insert_only' || !cur[x.p.jan]) continue;
         const ex = cur[x.p.jan];
-        issues.push({ kind: 'dup_db', jan: x.p.jan, message: '取り込み中に' + (ex.updated_by ? ex.updated_by + ' さんが' : '他の人が') + '同じ JAN ' + x.p.jan + '「' + ex.name + '」を先に登録しました。届いた「' + x.p.name + '」は登録していません。どちらを残すか決めてください', existing: ex, incoming: x.p });
+        issues.push({ kind: 'dup_db', jan: x.p.jan, message: '取り込み中に' + (ex.updated_by ? ex.updated_by + ' さんが' : '他の人が') + '同じ JAN ' + x.p.jan + '「' + ex.name + '」を先に登録しました。届いた「' + x.p.name + '」は登録していません。どちらを残すか決めてください', existing: ex, incoming: b.sync ? Object.assign({}, x.p, { _mode: 'merge' }) : x.p });
       }
     }
     const stmts = issues.map((is) => {
@@ -197,17 +197,19 @@ export async function commitProducts(context, account, by, b) {
       // 同じ取り込みで同じ注意がもうあれば積まない（返事が届かずに同じ分を送り直したとき、注意が二重にならないように）
       return env.DB.prepare(
         'INSERT INTO pim_issues(account_id, ts, import_id, kind, jan, message, existing, incoming) SELECT ?,?,?,?,?,?,?,? WHERE (? IS NULL OR NOT EXISTS (SELECT 1 FROM pim_issues WHERE account_id=? AND import_id=? AND kind=? AND jan=? AND message=?))' +
-        // ファイル内の重複・似た名前は、同じ JAN の未解決の注意がもうあれば積まない（SalonPro からの全件の連携のたびに積み増さない）
-        " AND NOT (? IN ('dup_file','similar_name') AND EXISTS (SELECT 1 FROM pim_issues WHERE account_id=? AND kind=? AND jan=? AND status='open'))"
+        // SalonPro からの連携では、ファイル内の重複・似た名前は、同じ JAN の未解決の注意がもうあれば積まない（全件の連携のたびに積み増さない）。
+        //   ふつうの取り込みでは積む（前の別のファイルの注意に、今回の候補が入らなくなるため）
+        " AND NOT (? = 1 AND ? IN ('dup_file','similar_name') AND EXISTS (SELECT 1 FROM pim_issues WHERE account_id=? AND kind=? AND jan=? AND status='open'))"
       ).bind(acct, ts, importId, kind, jn, msg,
         is.existing ? snapJson(is.existing) : null,
         is.incoming ? JSON.stringify(is.incoming).slice(0, 60000) : null,
-        importId, acct, importId, kind, jn, msg, kind, acct, kind, jn);
+        importId, acct, importId, kind, jn, msg, b.sync ? 1 : 0, kind, acct, kind, jn);
     });
-    for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+    let issuesIn = 0; // 実際に積んだ注意の数（同じ注意を積まなかった分は数えない）
+    for (let i = 0; i < stmts.length; i += 50) { const rs = await env.DB.batch(stmts.slice(i, i + 50)); rs.forEach((r) => { issuesIn += (r.meta && r.meta.changes) || 0; }); }
     if (importId) {
       await env.DB.prepare('UPDATE pim_imports SET inserted=inserted+?, updated=updated+?, skipped=skipped+? WHERE id=? AND account_id=?')
-        .bind(inserted - mineAgain, updated + filled, issues.length + unknownJans.length, importId, acct).run(); // 送り直しで「自分の分」と分かった行は、最初の保存で数え済み
+        .bind(inserted - mineAgain, updated + filled, issuesIn + unknownJans.length, importId, acct).run(); // 送り直しで「自分の分」と分かった行は、最初の保存で数え済み
     }
     const changed = products.filter((x) => !(x.mode === 'insert_only' && conflictJans.indexOf(x.p.jan) >= 0) && !(x.mode === 'fill' && unknownJans.indexOf(x.p.jan) >= 0) && !noLog.has(x.p.jan)).map((x) => x.p.jan);
     if (changed.length) {
@@ -222,7 +224,7 @@ export async function commitProducts(context, account, by, b) {
         }
       }
     }
-    return { ok: true, inserted, updated, conflicts, conflict_jans: conflictJans.slice(0, 500), filled, unchanged, unknown: unknownJans.length, unknown_jans: unknownJans.slice(0, 50), issues: issues.length };
+    return { ok: true, inserted, updated, conflicts, conflict_jans: conflictJans.slice(0, 500), filled, unchanged, unknown: unknownJans.length, unknown_jans: unknownJans.slice(0, 50), issues: issuesIn };
 }
 
 export async function onRequestPost(context) {

@@ -66,7 +66,7 @@ export async function onRequestPost(context) {
       await env.DB.prepare('UPDATE pim_issues SET status=\'open\', resolution=NULL, resolved_at=NULL, resolved_by=NULL, existing=? WHERE id=?').bind(nowRow ? snapJson(nowRow) : null, id).run();
       return json({ ok: false, reason: 'changed', message: '登録済みの商品が' + (nowRow && nowRow.updated_by ? nowRow.updated_by + ' さんによって' : '') + 'この注意のあとに' + (nowRow ? '直されています' : '消されています') + '。今の内容に入れ替えたので、見比べてからもう一度選んでください', issue: parse(Object.assign({}, row, { existing: nowRow ? JSON.stringify(nowRow) : null })) }, 409);
     }
-    await upsertStmt(env, acct, p, row.import_id, ts, by, 'upsert').run();
+    await upsertStmt(env, acct, p, row.import_id, ts, by, cand && cand._mode === 'merge' ? 'merge' : 'upsert').run(); // SalonPro からの分は、空の欄で今の値を消さない
     saved = p.jan;
     await logChanges(env, acct, [p.jan], 'product', by); notifyWebhook(context, data.account, 'product', [p.jan], by);
   }

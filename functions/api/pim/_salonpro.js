@@ -174,7 +174,9 @@ export async function pushJans(env, account, jans, by, budgetMs) {
     const snap = await env.DB.prepare('SELECT COALESCE(images_at, updated_at) AS img_at, updated_at, ec_jan FROM pim_products WHERE account_id=? AND jan=?').bind(acct, jan).first();
     const was = snap ? snap.img_at : null, wasUpd = snap ? snap.updated_at : null;
     const rs = await env.DB.prepare('SELECT slot, key FROM pim_images WHERE account_id=? AND jan=? ORDER BY slot').bind(acct, jan).all();
-    const r = await pushOne(env, account, jan, rs.results || [], snap && snap.ec_jan);
+    let r;
+    try { r = await pushOne(env, account, jan, rs.results || [], snap && snap.ec_jan); }
+    catch (e) { r = { jan, ok: false, status: 0, code: 'read_error', message: '写真の読み出しに失敗しました（' + String((e && e.message) || e).slice(0, 80) + '）。もう一度送ってください' }; } // 1 件の読み出しの失敗で、残りの商品の送信まで止めない
     const ts = nowIso();
     // 写真が 1 枚も無い商品は「送るものが無い」だけなので、失敗として記録しない
     //   （EC 側の写真を消すのは取り消せないので、こちらからは消さない。EC の管理画面で消してもらう）

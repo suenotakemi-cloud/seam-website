@@ -53,7 +53,9 @@ export async function onRequestPost({ request, env, data }) {
     const dup = await env.DB.prepare('SELECT id, active FROM pim_staff WHERE account_id=? AND name=?').bind(acct, name).first();
     if (dup) return json({ ok: false, reason: 'exists', message: '「' + name + '」は既に登録されています' + (dup.active ? '' : '（停止中。再開してください）') }, 409);
     const hash = String(b.pin || '').trim() ? await hashPassword(String(b.pin).trim()) : null;
-    const r = await env.DB.prepare('INSERT INTO pim_staff(account_id, name, pin_hash, active, created_at, updated_at) VALUES(?,?,?,1,?,?)').bind(acct, name, hash, ts, ts).run();
+    let r;
+    try { r = await env.DB.prepare('INSERT INTO pim_staff(account_id, name, pin_hash, active, created_at, updated_at) VALUES(?,?,?,1,?,?)').bind(acct, name, hash, ts, ts).run(); }
+    catch (e) { if (/UNIQUE|constraint/i.test(String(e && e.message || e))) return json({ ok: false, reason: 'exists', message: '「' + name + '」は既に登録されています' }, 409); throw e; } // 同時に同じ名前を足したとき
     const row = await env.DB.prepare('SELECT * FROM pim_staff WHERE id=?').bind(r.meta.last_row_id).first();
     return json({ ok: true, staff: publicStaff(row) });
   }
