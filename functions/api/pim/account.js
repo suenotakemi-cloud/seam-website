@@ -17,7 +17,8 @@ export async function onRequestGet({ request, env, data }) {
   if (data.readonly) return json({ ok: false, reason: 'readonly', message: '連携キーではアカウント設定を見られません' }, 403); // 自動取り込み用 URL が読み取り専用キーから漏れないように
   const a = await env.DB.prepare('SELECT * FROM pim_accounts WHERE id=?').bind(data.account.id).first();
   const origin = new URL(request.url).origin;
-  return json({ ok: true, account: publicAccount(a), inbox_url: a.inbox_key ? origin + '/api/pim/inbox?key=' + a.inbox_key : null, report_url: origin + '/api/pim/report' });
+  // 自動取り込み用 URL の鍵は、発行したときだけ全体を返す（設定を開くたびに書き込める鍵を出さない。ほかのキーと同じ扱い）
+  return json({ ok: true, account: publicAccount(a), inbox_url: a.inbox_key ? origin + '/api/pim/inbox?key=inbox_…' + String(a.inbox_key).slice(-4) : null, inbox_masked: !!a.inbox_key, report_url: origin + '/api/pim/report' });
 }
 
 export async function onRequestPost(context) {
@@ -38,7 +39,15 @@ export async function onRequestPost(context) {
   if (action === 'login_id') {
     const lid = normalizeLoginId(b.login_id);
     if (!lid || lid.length < 3) return json({ ok: false, reason: 'bad_login_id', message: 'ID は英数字 3 文字以上（使える記号: . _ @ -）' }, 400);
-    if (!(await verifyPassword(String(b.password || ''), a.pass_hash))) return json({ ok: false, reason: 'bad_password', message: '今のパスワードが違います' }, 403);
+    // パスワードの試し打ちを止める（ログインと同じく、続けて間違えたらしばらく受け付けない。端末に残ったログインから総当たりされないように）
+    const lockKey = 'idchange#' + id;
+    const f = await env.DB.prepare('SELECT count, last_at FROM pim_login_fail WHERE login_id=?').bind(lockKey).first();
+    if (f && f.count >= 10 && f.last_at && Date.now() - Date.parse(f.last_at) < 15 * 60000) return json({ ok: false, reason: 'locked', message: 'パスワードの間違いが続いたため 15 分ほど受け付けません。しばらくしてからお試しください' }, 429);
+    if (!(await verifyPassword(String(b.password || ''), a.pass_hash))) {
+      await env.DB.prepare('INSERT INTO pim_login_fail(login_id, count, last_at) VALUES(?, 1, ?) ON CONFLICT(login_id) DO UPDATE SET count=count+1, last_at=excluded.last_at').bind(lockKey, ts).run();
+      return json({ ok: false, reason: 'bad_password', message: '今のパスワードが違います' }, 403);
+    }
+    await env.DB.prepare('DELETE FROM pim_login_fail WHERE login_id=?').bind(lockKey).run();
     if (lid === a.login_id) return json({ ok: true, message: '同じ ID です' });
     const dup = await env.DB.prepare('SELECT id FROM pim_accounts WHERE login_id=?').bind(lid).first();
     if (dup) return json({ ok: false, reason: 'exists', message: 'この ID は既に使われています' }, 409);

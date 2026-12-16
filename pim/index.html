@@ -1582,7 +1582,7 @@
   window.addEventListener('online', function () { C.warmWebp(); flushOutbox(); });
   setInterval(flushOutbox, 20000);
   function afterUpload(j, jan, showSlot) {
-    if (state.product && state.product.jan === jan) delete state.busy[showSlot]; // 別の商品を開いていたら、その商品の「送信中」の印は消さない
+    if (!state.product || state.product.jan === jan) delete state.busy[showSlot]; // 別の商品を開いていたら、その商品の「送信中」の印は消さない（スキャンに戻っていたら消す。消さないと、同じ商品を開き直したとき「送信中」が残る）
     bumpLocal();
     if (j && j.ok && j.stale_replace) toast('差し替えるつもりの写真が他の人に変えられていたので、上書きせず追加として登録しました（要らなければ消してください）', true);
     if (!state.product || state.product.jan !== jan) { // 送っている間に別の商品へ移った
