@@ -9,7 +9,8 @@ import { json, hasDb, hasR2, ensureSchema, verifyToken, staffGate } from './_lib
 export async function onRequest(context) {
   const { request, env, next } = context;
   if (request.method === 'OPTIONS') return new Response(null, { status: 204 });
-  const path = new URL(request.url).pathname.replace(/\/+$/, '');
+  // パスは小文字にしてから調べる（関数の振り分けは大文字・小文字を区別しないので、/api/pim/ADMIN/… が管理者の確認をすり抜けていた）
+  const path = new URL(request.url).pathname.replace(/\/+$/, '').toLowerCase();
   if (!hasDb(env)) return json({ ok: false, reason: 'no_db', configured: false, r2: hasR2(env) }, 503);
   try { await ensureSchema(env); } catch (e) { return json({ ok: false, reason: 'schema_error', error: String(e && e.message || e) }, 500); }
 

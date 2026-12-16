@@ -3,7 +3,8 @@
 import { json, parseEmails } from '../_lib.js';
 import { buildReport } from '../report.js';
 
-export async function onRequestGet({ request, env }) {
+export async function onRequestGet({ request, env, data }) {
+  if (!data || !data.isAdmin) return json({ ok: false, reason: 'unauthorized', admin: true }, 401); // 念のため（入口の確認をすり抜けても管理の操作はさせない）
   const url = new URL(request.url);
   const rs = await env.DB.prepare('SELECT * FROM pim_accounts WHERE active=1 AND report_enabled=1 AND report_emails IS NOT NULL AND report_emails<>\'\'').all();
   const reports = [];

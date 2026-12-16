@@ -14,7 +14,8 @@
 import { json, hashPassword, passwordProblem, normalizeLoginId, publicAccount, nowIso, newApiKey, newWebhookSecret, notifyWebhook, webhookUrlOk } from '../_lib.js';
 import { ecKeyOk, ecUrlOk, ecPing, ecNormalizeKey, ecNormalizeUrl, keyProblem, recordStatus } from '../_salonpro.js';
 
-export async function onRequestGet({ env }) {
+export async function onRequestGet({ env, data }) {
+  if (!data || !data.isAdmin) return json({ ok: false, reason: 'unauthorized', admin: true }, 401); // 念のため（入口の確認をすり抜けても管理の操作はさせない）
   const rs = await env.DB.prepare(
     'SELECT a.*, ' +
     '(SELECT COUNT(*) FROM pim_products p WHERE p.account_id=a.id) AS products, ' +
@@ -27,6 +28,8 @@ export async function onRequestGet({ env }) {
 
 export async function onRequestPost(context) {
   const { request, env } = context;
+  const data = context.data;
+  if (!data || !data.isAdmin) return json({ ok: false, reason: 'unauthorized', admin: true }, 401); // 念のため（入口の確認をすり抜けても管理の操作はさせない）
   const b = await request.json().catch(() => null);
   if (!b || typeof b !== 'object') return json({ ok: false, reason: 'bad_json' }, 400);
   const action = String(b.action || '');
