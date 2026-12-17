@@ -13,7 +13,7 @@
 //   GET  /api/pim/stock                                            → { info }（最後の取り込みの結果）
 import { json, cleanJan, nowIso, userOf } from './_lib.js';
 
-const BATCH_RE = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z-[0-9a-f]{8}$/;
+const BATCH_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z-[0-9a-f]{8}$/; // nowIso() の形だけ（「9999-12-31T9Z-…」のような日時として読めない番号で、その後の取り込みが全部はじかれていた）
 const INT = (v) => { const n = parseInt(String(v == null ? '' : v).replace(/[,，\s]/g, '').replace(/[－−▲△]/g, '-').replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)), 10); return isFinite(n) ? n : 0; };
 // 出力日を YYYY/MM/DD に揃える（「2026/9/1」と「2026/11/10」を文字で比べても新しい方が分かるように）
 const DAY = (v) => { const m = String(v == null ? '' : v).trim().match(/^(\d{4})[\/\-.年](\d{1,2})[\/\-.月](\d{1,2})/); return m ? m[1] + '/' + m[2].padStart(2, '0') + '/' + m[3].padStart(2, '0') : (STR(v, 20) || null); };
@@ -80,7 +80,7 @@ export async function onRequestPost(context) {
   }
 
   const batch = String(b.batch || '');
-  if (!BATCH_RE.test(batch) || Date.parse(batch.slice(0, 24)) > Date.now() + 10 * 60 * 1000) return json({ ok: false, reason: 'bad_batch', message: '取り込みの番号が正しくありません。もう一度ファイルを選び直してください' }, 400); // 先の日時の番号は受けない（それより後の取り込みが全部はじかれるため）
+  if (!BATCH_RE.test(batch) || isNaN(Date.parse(batch.slice(0, 24))) || Date.parse(batch.slice(0, 24)) > Date.now() + 10 * 60 * 1000) return json({ ok: false, reason: 'bad_batch', message: '取り込みの番号が正しくありません。もう一度ファイルを選び直してください' }, 400); // 先の日時の番号は受けない（それより後の取り込みが全部はじかれるため）
 
   if (b.action === 'rows') {
     const curR = await meta(env, acct);

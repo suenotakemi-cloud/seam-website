@@ -522,7 +522,7 @@
     if (id !== 'scr-prod') stopPoll();
   }
   function todayCount(add) {
-    var d = new Date().toISOString().slice(0, 10), o = {};
+    var d = C.localDay(), o = {};
     try { o = JSON.parse(localStorage.getItem(TODAY_KEY) || '{}'); } catch (e) { o = {}; }
     if (o.d !== d) o = { d: d, n: 0, ts: [] };
     if (!o.ts) o.ts = [];
@@ -665,7 +665,7 @@
       if (!j.ok) { $('loginErr').textContent = j.message || 'ログインできません'; return; }
       setStaffNow($('userIn').value.trim(), '');
       $('keyIn').value = '';
-      loadStatus().then(function () { $('login').hidden = true; return ensureStaff(); }).then(function () { todayCount(0); recent(null); loadQueue().catch(function () { /* */ }); show('scr-scan'); }).catch(handleErr);
+      boot(); // ページを開いたときと同じ準備（自分の担当の読み込み・?jan= の商品・送信待ちの送信など。以前はここで一部を飛ばしていた）
     }).catch(function () { $('btnLogin').disabled = false; $('loginErr').textContent = '通信に失敗しました'; });
   });
   $('keyIn').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('btnLogin').click(); });
@@ -874,7 +874,7 @@
   }
   $('btnCamRestart').addEventListener('click', startScan);
   $('cam').addEventListener('click', function () { if (!state.stream) startScan(); });
-  document.addEventListener('visibilitychange', function () { if (document.hidden) stopScan(); else if ($('scr-scan').classList.contains('active') && $('login').hidden && $('setup').hidden) startScan(); else if ($('scr-prod').classList.contains('active')) { refreshProduct(); reclaim(); } });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) stopScan(); else if ($('scr-scan').classList.contains('active') && $('login').hidden && $('setup').hidden && $('settings').hidden && $('staffPick').hidden) startScan(); else if ($('scr-prod').classList.contains('active')) { refreshProduct(); reclaim(); } }); // 設定・担当者を選ぶ画面の裏でカメラを点けない
 
   // ── 呼び出し ──
   function normJan(s) { var d = String(s || '').replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).replace(/[^0-9]/g, ''); if (d.length === 12) d = '0' + d; if (d.length === 14 && d[0] === '0') d = d.slice(1); return d; }
@@ -970,7 +970,7 @@
     box.setAttribute('data-jan', jan);
     api('stock?jan=' + encodeURIComponent(jan)).then(function (r) {
       if (!r || !r.ok || !state.product || state.product.jan !== jan) return; // その間に別の商品を開いた
-      var info = r.info, when = info ? (info.exported_on ? esc(info.exported_on) + ' 出力' : '') + '（' + esc(String(info.imported_at || '').slice(5, 16).replace('T', ' ')) + ' 取り込み）' : '在庫 CSV 未取り込み';
+      var info = r.info, when = info ? (info.exported_on ? esc(info.exported_on) + ' 出力' : '') + '（' + esc(C.jst(info.imported_at, 5, 16)) + ' 取り込み）' : '在庫 CSV 未取り込み';
       box.innerHTML = '<div class="sh">在庫<small>' + when + '</small></div>' + (r.rows && r.rows.length
         ? '<table>' + r.rows.map(function (x) { return '<tr><td>' + esc(x.location || '（ロケーションなし）') + '</td><td class="q">' + esc(String(x.qty)) + '</td></tr>'; }).join('') + '</table>'
         : '<div class="none">在庫情報なし</div>');
@@ -1566,6 +1566,8 @@
   function updateOutbox() { C.Outbox.count().then(function (n) { var b = $('obadge'); b.hidden = !n; b.textContent = '送信待ち ' + n; }).catch(function () { /* */ }); }
   function flushOutbox() {
     if (flushing || !navigator.onLine || !C.Auth.get()) return;
+    // 担当者を選ぶ画面・ログイン画面を出している間は送らない（送ると担当者の確認ではじかれ、選ぶ画面が開き直されて入れかけの PIN が消えていた）
+    if (!$('staffPick').hidden || !$('login').hidden) return;
     flushing = true;
     C.Outbox.flush(function (it, j) {
       if (j && state.product && state.product.jan === it.fields.jan) {
@@ -1640,13 +1642,14 @@
     if (Number.isNaN(body.price) || Number.isNaN(body.amount)) { toast('価格・内容量は数字で入れてください（例: 1980）', true); return; }
     // 価格を触っていなければ、登録済みの税抜・税込をそのまま送る（入力の価格が空で税抜・税込だけある商品で、名前だけ直しても両方消えていた）
     if (body.price === (p.price == null ? null : p.price) && body.tax_included === (p.tax_included ? 1 : 0)) { body.price_ex = p.price_ex == null ? null : p.price_ex; body.price_in = p.price_in == null ? null : p.price_in; }
-    bumpLocal(); api('products', { method: 'PUT', body: body }).then(function (j) { bumpLocal();
+    var sb = $('btnSave'); if (sb.disabled) return; sb.disabled = true; // 2 度押しで「他の人が先に更新しました」と出ないように
+    bumpLocal(); api('products', { method: 'PUT', body: body }).then(function (j) { bumpLocal(); sb.disabled = false;
       if (!j.ok) {
         if (j.status === 409 && j.product) { toast(j.message || '他の人が先に更新しました', true); openProduct(j.product); return; }
         toast(j.message || '保存できませんでした', true); return;
       }
       toast('保存しました'); openProduct(j.product);
-    }).catch(handleErr);
+    }).catch(function (e) { sb.disabled = false; handleErr(e); });
   });
 
   // 新規登録
@@ -1670,13 +1673,16 @@
       insert_only: 1, // 同じ JAN を別の人が同時に登録していたら、上書きせずその内容を表示する
     };
     if (Number.isNaN(body.price) || Number.isNaN(body.amount)) { toast('価格・内容量は数字で入れてください（例: 1980）', true); return; }
+    // 返事を待つ間は押せなくする（仮コードは押すたびに新しい番号になるので、2 度押すと同じ商品が 2 つできていた）
+    var cb = $('btnCreate'); if (cb.disabled) return; cb.disabled = true;
     api('products', { method: 'PUT', body: body }).then(function (j) {
+      cb.disabled = false;
       if (!j.ok) {
         if (j.status === 409 && j.product) { toast(j.message || '他の人が先に登録しました', true); openProduct(j.product); return; }
         toast(j.message || '登録できませんでした', true); return;
       }
       toast(state.newJan === 'auto' ? '仮コード ' + j.product.jan + ' で登録しました。ラベルは PC の商品一覧から印刷できます' : '登録しました。写真をどうぞ'); openProduct(j.product); loadStatus().catch(function () { /* */ });
-    }).catch(handleErr);
+    }).catch(function (e) { cb.disabled = false; handleErr(e); });
   });
   $('btnNewCancel').addEventListener('click', function () { show('scr-scan'); });
   $('btnNoJan').addEventListener('click', function () { Q.on = false; stopScan(); openNew('auto'); });

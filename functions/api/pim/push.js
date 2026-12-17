@@ -12,6 +12,8 @@ import { json, cleanJan, userOf, PUSH_PENDING_SQL, PUSH_IMG_AT } from './_lib.js
 import { pushJans, ecKeyOk, ecBase, reconcile } from './_salonpro.js';
 
 const PENDING_SQL = PUSH_PENDING_SQL; // 写真が変わったものだけ（_lib.js）
+// SalonPro の一時的な不調で送れなかったもの（送信待ちに残してある）は後ろに回す（いつも同じものが先頭で失敗し、ほかの商品が送れなくならないように）
+const RETRY_LAST = "(CASE WHEN p.ec_push_status IS NOT NULL AND p.ec_push_status<>'ok' THEN 1 ELSE 0 END), ";
 
 export async function onRequestGet({ request, env, data }) {
   const acct = data.account.id, a = data.account;
@@ -19,7 +21,7 @@ export async function onRequestGet({ request, env, data }) {
   const pending = await env.DB.prepare('SELECT COUNT(*) AS n FROM pim_products p WHERE p.account_id=? AND ' + PENDING_SQL).bind(acct).first();
   const failed = await env.DB.prepare("SELECT COUNT(*) AS n FROM pim_products p WHERE p.account_id=? AND p.ec_push_status IS NOT NULL AND p.ec_push_status<>'ok'").bind(acct).first();
   const sent = await env.DB.prepare("SELECT COUNT(*) AS n FROM pim_products p WHERE p.account_id=? AND p.ec_push_status='ok'").bind(acct).first();
-  const items = await env.DB.prepare('SELECT jan, name, sku, brand, image_count, updated_at, ' + PUSH_IMG_AT + ' AS images_at, ec_push_at, ec_push_status, ec_push_msg FROM pim_products p WHERE p.account_id=? AND ' + PENDING_SQL + ' ORDER BY ' + PUSH_IMG_AT + ' LIMIT ?').bind(acct, limit).all();
+  const items = await env.DB.prepare('SELECT jan, name, sku, brand, image_count, updated_at, ' + PUSH_IMG_AT + ' AS images_at, ec_push_at, ec_push_status, ec_push_msg FROM pim_products p WHERE p.account_id=? AND ' + PENDING_SQL + ' ORDER BY ' + RETRY_LAST + PUSH_IMG_AT + ' LIMIT ?').bind(acct, limit).all();
   const errs = await env.DB.prepare("SELECT jan, name, ec_push_at, ec_push_status, ec_push_msg FROM pim_products p WHERE p.account_id=? AND p.ec_push_status IS NOT NULL AND p.ec_push_status<>'ok' ORDER BY p.ec_push_at DESC LIMIT 100").bind(acct).all();
   const last = await env.DB.prepare('SELECT MAX(ec_push_at) AS at FROM pim_products WHERE account_id=?').bind(acct).first();
   return json({
@@ -61,7 +63,7 @@ export async function onRequestPost({ request, env, data }) {
     jans = b.jans.map((j) => cleanJan(j)).filter(Boolean).slice(0, 50);
   } else if (b.all) {
     const limit = Math.min(50, Math.max(1, parseInt(b.limit, 10) || 20));
-    const rs = await env.DB.prepare('SELECT jan FROM pim_products p WHERE p.account_id=? AND ' + PENDING_SQL + ' ORDER BY ' + PUSH_IMG_AT + ' LIMIT ?').bind(acct, limit).all();
+    const rs = await env.DB.prepare('SELECT jan FROM pim_products p WHERE p.account_id=? AND ' + PENDING_SQL + ' ORDER BY ' + RETRY_LAST + PUSH_IMG_AT + ' LIMIT ?').bind(acct, limit).all();
     jans = (rs.results || []).map((r) => r.jan);
   } else return json({ ok: false, reason: 'no_jans', message: '{ jans:[…] } か { all:true } を送ってください' }, 400);
   if (!jans.length) return json({ ok: true, results: [], sent: 0, failed: 0, message: '送るものはありません' });

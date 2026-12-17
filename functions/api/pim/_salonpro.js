@@ -79,7 +79,8 @@ function codeOf(status, body) {
 }
 
 // 1商品ぶんの写真を送る。images は pim_images の行（slot 昇順）
-export async function pushOne(env, account, jan, images, knownEcJan) {
+//   okAt … 前回「送信ずみ」になった時刻（ISO）。送ったあとの確認で、前回送った写真を今回の分と取り違えないように使う
+export async function pushOne(env, account, jan, images, knownEcJan, okAt) {
   if (!images.length) return { jan, ok: false, code: 'no_images', message: '写真がまだありません' };
   const payload = [];
   for (const im of images) {
@@ -89,6 +90,10 @@ export async function pushOne(env, account, jan, images, knownEcJan) {
   }
   let res, ecJan = jan, code = '';
   const startedAt = Date.now();
+  // 確認で「今回入った写真」とみなす下限。前回送れた写真（同じ枚数）が時計のずれの余裕の中に入るときは、それより後に作られたものだけを見る
+  //   （前回の写真を今回の分と取り違えて「送信ずみ」にすると、差し替えた写真が SalonPro に届かないまま送信待ちから外れていた。迷ったら「届いていない」にして送り直す）
+  const okMs = okAt ? Date.parse(okAt) : NaN;
+  const verifySince = isNaN(okMs) ? startedAt : Math.max(startedAt, okMs + 2 * CLOCK_SKEW_MS);
   const cands = ecJanCandidates(jan, knownEcJan);
   for (let i = 0; i < cands.length; i++) {
     ecJan = cands[i];
@@ -99,7 +104,7 @@ export async function pushOne(env, account, jan, images, knownEcJan) {
       }, 60000); // 5 枚まとめて送るので長めに待つ（途中で切ると、SalonPro 側では入ったのにこちらは失敗、になる）
     } catch (e) {
       // タイムアウト・通信切れでも、SalonPro 側では登録が終わっていることがある → 実際に入っているかを見に行く
-      const v = await verifyOne(account, jan, payload.length, startedAt, ecJan, true);
+      const v = await verifyOne(account, jan, payload.length, verifySince, ecJan, true);
       if (v.ok) return { jan, ec_jan: ecJan, ok: true, status: 200, code: 'ok', message: '', sent: payload.length, added: v.count, verified: true };
       return { jan, ok: false, code: 'network', message: 'SalonPro につながりませんでした: ' + String((e && e.message) || e).slice(0, 120) };
     }
@@ -109,7 +114,7 @@ export async function pushOne(env, account, jan, images, knownEcJan) {
   if (isSuccess(res)) return { jan, ec_jan: ecJan, ok: true, status: res.status, code: 'ok', message: '', sent: payload.length, added: (res.body && res.body.added) || payload.length, product: (res.body && res.body.product) || null };
   // 失敗に見える応答でも、キーの問題（401）や未登録（404）でなければ、実際に入っていないか確かめてから失敗とする
   if (res.status !== 401 && code !== 'product_not_found' && code !== 'product_ambiguous' && code !== 'dealer_mismatch') {
-    const v = await verifyOne(account, jan, payload.length, startedAt, ecJan, true);
+    const v = await verifyOne(account, jan, payload.length, verifySince, ecJan, true);
     if (v.ok) return { jan, ec_jan: ecJan, ok: true, status: res.status, code: 'ok', message: '', sent: payload.length, added: v.count, verified: true };
   }
   if (code === 'product_not_found' && cands.length > 1) {
@@ -166,23 +171,28 @@ export async function verifyOne(account, jan, want, sinceMs, knownEcJan, only) {
 // 複数の JAN を送って、結果を商品行に書き戻す
 export async function pushJans(env, account, jans, by, budgetMs) {
   const acct = account.id, out = [], t0 = Date.now();
+  let serverErrs = 0;
   for (const jan of jans) {
     // 時間の上限を超えたら新しい商品には手を付けない（残りは送信待ちのまま。次の送信で続きから）
     if (budgetMs && Date.now() - t0 > budgetMs) { out.push({ jan: null, ok: false, code: 'budget', message: '時間がかかっているので、残りは次の送信に回しました' }); break; }
     // 送る直前の「写真が変わった日時」を控えておく。送っている間に誰かが写真を足したら「送信ずみ」にしない（次の送信で最新が届く）
     //   updated_at も控える: 送っている間に商品名・価格が直されたら、連携キー側の「未反映」（ec_synced_at）は進めない（直した内容が連携先に届くように）
-    const snap = await env.DB.prepare('SELECT COALESCE(images_at, updated_at) AS img_at, updated_at, ec_jan FROM pim_products WHERE account_id=? AND jan=?').bind(acct, jan).first();
+    const snap = await env.DB.prepare('SELECT COALESCE(images_at, updated_at) AS img_at, updated_at, ec_jan, ec_push_at, ec_push_status FROM pim_products WHERE account_id=? AND jan=?').bind(acct, jan).first();
     const was = snap ? snap.img_at : null, wasUpd = snap ? snap.updated_at : null;
     const rs = await env.DB.prepare('SELECT slot, key FROM pim_images WHERE account_id=? AND jan=? ORDER BY slot').bind(acct, jan).all();
     let r;
-    try { r = await pushOne(env, account, jan, rs.results || [], snap && snap.ec_jan); }
+    try { r = await pushOne(env, account, jan, rs.results || [], snap && snap.ec_jan, snap && snap.ec_push_status === 'ok' ? snap.ec_push_at : null); }
     catch (e) { r = { jan, ok: false, status: 0, code: 'read_error', message: '写真の読み出しに失敗しました（' + String((e && e.message) || e).slice(0, 80) + '）。もう一度送ってください' }; } // 1 件の読み出しの失敗で、残りの商品の送信まで止めない
     const ts = nowIso();
     // 写真が 1 枚も無い商品は「送るものが無い」だけなので、失敗として記録しない
     //   （EC 側の写真を消すのは取り消せないので、こちらからは消さない。EC の管理画面で消してもらう）
     if (r.code === 'no_images') { out.push(Object.assign({ skipped: true }, r)); continue; }
     // キーが通らない・つながらないときは、残りの商品も同じ結果になるので 1 件で止める（商品ごとに失敗を刻まない）
-    const fatal = r.code === 'unauthorized' || r.code === 'network' || r.status === 401;
+    //   429（呼びすぎ）も同じ: 続けても全部はじかれる
+    // SalonPro 側の一時的な不調（5xx・429）は商品のせいではないので、送ろうとした時刻を刻まず「送信待ち」に残す（刻むと送信待ちから外れ、1 件ずつ「もう一度送る」を押すしかなかった）
+    const transient = !r.ok && (r.status === 429 || r.status >= 500);
+    if (transient) serverErrs++; else if (r.ok || r.status) serverErrs = 0;
+    const fatal = r.code === 'unauthorized' || r.code === 'network' || r.status === 401 || r.status === 429 || serverErrs >= 3; // 5xx が 3 件続いたら SalonPro が止まっているとみて止める
     try {
       if (r.ok) {
         await saveEcJan(env, acct, jan, r.ec_jan, snap && snap.ec_jan);
@@ -191,6 +201,7 @@ export async function pushJans(env, account, jans, by, budgetMs) {
         // どちらでも、前の失敗の印は消す（SalonPro には届いているのに「送れなかったもの」に残り続けないように）
         if (!(u.meta && u.meta.changes)) await env.DB.prepare("UPDATE pim_products SET ec_push_status='ok', ec_push_msg=NULL WHERE account_id=? AND jan=?").bind(acct, jan).run();
       }
+      else if (transient) await env.DB.prepare('UPDATE pim_products SET ec_push_status=?, ec_push_msg=? WHERE account_id=? AND jan=?').bind(r.code, r.message || null, acct, jan).run();
       else if (!fatal) await env.DB.prepare('UPDATE pim_products SET ec_push_at=?, ec_push_status=?, ec_push_msg=? WHERE account_id=? AND jan=?').bind(ts, r.code, r.message || null, acct, jan).run(); // キー・接続の問題は商品のせいではないので、商品には刻まず「送信待ち」のまま残す
     } catch (e) { /* 送信そのものは終わっているので、記録に失敗しても結果は返す */ }
     out.push(Object.assign({ by: by || null }, r));

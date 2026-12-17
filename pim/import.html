@@ -314,6 +314,7 @@
       <h2>画像をまとめて登録（ファイル名にJANが入っているもの）</h2>
       <p class="muted">メーカーから届いた画像フォルダをそのまま放り込めます。ファイル名から JAN と何枚目かを読み取ります。<br>
         例: <code>4901275230122.jpg</code>（1枚目） / <code>4901275230122_2.png</code> / <code>4901275230122-3.jpeg</code> / <code>4901275230122 (4).heic</code>。
+        ※ 番号どおりの枠に入れるのは、下の「空いている枠に足す」の印を外したときだけです（印が付いているときは、空いている枠に順に入ります）。<br>
         形式は何でも構いません（jpg / png / gif / bmp / webp / avif / heic※）。保存されるのはすべて webp です。<br>
         ※ heic は Safari / iPhone から、または対応ブラウザでのみ読めます。</p>
       <div class="drop" id="imgDrop">
@@ -721,7 +722,7 @@
       ensureStaff().catch(handleErr); loadMaster();
       if (j.counts) { $('hsub').textContent = (j.account ? j.account.name + ' ／ ' : '') + '商品 ' + j.counts.products + '件 / 写真あり ' + j.counts.with_images + '件 / 注意 ' + j.counts.open_issues + '件' + (j.r2 ? '' : ' ／ ※写真は暫定で D1 に保存中（R2 未設定）'); setIssueN(j.counts.open_issues); }
       api('stats').then(function (st) { if (st.ok) { setReviewN(st.totals.unreviewed); setPushN(st.totals.push_pending || 0); } }).catch(function () { /* */ });
-      if (j.account) $('setAcct').textContent = 'アカウント: ' + j.account.name + '（ID: ' + j.account.login_id + '）' + (j.account.pass_changed_at ? ' ／ パスワード最終変更 ' + j.account.pass_changed_at.slice(0, 10) : '');
+      if (j.account) $('setAcct').textContent = 'アカウント: ' + j.account.name + '（ID: ' + j.account.login_id + '）' + (j.account.pass_changed_at ? ' ／ パスワード最終変更 ' + C.jst(j.account.pass_changed_at, 0, 10) : '');
       $('setUser').value = C.Auth.user();
       loadHistory(); loadMakers(); loadInbox();
       if (location.hash === '#products') { history.replaceState(null, '', location.pathname); restoreListState() || document.querySelector('.tabs button[data-tab="products"]').click(); } // スマホの写真画面から「一覧へ戻る」で戻ってきた
@@ -934,7 +935,7 @@
       if (S.sync) $('optSource').value = 'SalonPro'; // 記憶の送り元より、連携の送り元
       if (Array.isArray(o.fields) && o.fields.length) Array.prototype.forEach.call($('updFields').querySelectorAll('input'), function (c) { c.checked = o.fields.indexOf(c.getAttribute('data-f')) >= 0; });
       if (o.fillNew != null) $('fillNew').checked = !!o.fillNew;
-      $('tplNote').hidden = false; $('tplNote').innerHTML = '<span class="tag ok">前回の設定を適用</span> ' + esc((t.ts || '').slice(0, 10)) + ' に取り込んだ「' + esc(t.filename || '') + '」と同じ見出しなので、列合わせ・税区分・送り元をそのまま当てました。違っていれば直してください。';
+      $('tplNote').hidden = false; $('tplNote').innerHTML = '<span class="tag ok">前回の設定を適用</span> ' + esc(C.jst(t.ts, 0, 10)) + ' に取り込んだ「' + esc(t.filename || '') + '」と同じ見出しなので、列合わせ・税区分・送り元をそのまま当てました。違っていれば直してください。';
     }).catch(function () { /* 記憶が無ければ自動判定のまま */ });
   }
   $('headerRow').addEventListener('change', function () { S.headerRow = parseInt(this.value, 10); buildMap(); });
@@ -1137,7 +1138,7 @@
   //   読み取りはここ（文字コード判定・列の判定）、JAN の照合と保存はサーバ（/api/pim/stock）
   function fmtStockInfo(info) {
     if (!info) return '';
-    return (info.exported_on ? esc(info.exported_on) + ' 出力の在庫' : '在庫') + '（' + esc(String(info.imported_at || '').slice(0, 16).replace('T', ' ')) + ' 取り込み' + (info.imported_by ? '・' + esc(info.imported_by) : '') + '）';
+    return (info.exported_on ? esc(info.exported_on) + ' 出力の在庫' : '在庫') + '（' + esc(C.jst(info.imported_at)) + ' 取り込み' + (info.imported_by ? '・' + esc(info.imported_by) : '') + '）';
   }
   function stockHtml(r) {
     if (!r || !r.ok) return '';
@@ -1280,7 +1281,7 @@
     ED.opts = opts || {}; ED.product = p;
     var price = p.price != null ? p.price : (p.price_ex != null ? p.price_ex : null), tax = p.price != null ? (p.tax_included ? 1 : 0) : 0;
     $('edTitle').textContent = ED.opts.local ? '取り込む行を直す（' + ED.opts.rowNo + '行目）' : '商品を直す';
-    $('edSub').textContent = 'JAN ' + p.jan + (p.updated_by ? ' ・ 最後に更新: ' + p.updated_by : '') + (p.updated_at ? ' ' + String(p.updated_at).slice(0, 16).replace('T', ' ') : '');
+    $('edSub').textContent = 'JAN ' + p.jan + (p.updated_by ? ' ・ 最後に更新: ' + p.updated_by : '') + (p.updated_at ? ' ' + C.jst(p.updated_at) : '');
     $('edName').value = p.name || ''; $('edJan').value = p.jan || ''; $('edSku').value = p.sku || '';
     $('edPrice').value = price == null ? '' : price; $('edTax').value = String(tax); $('edRate').value = p.tax_rate == null ? 10 : p.tax_rate;
     $('edAmount').value = p.amount == null ? '' : p.amount; $('edUnit').value = p.unit || '';
@@ -1566,7 +1567,7 @@
       if (!j.ok) return;
       $('histTbl').querySelector('tbody').innerHTML = j.imports.map(function (r) {
         var act = r.rolled_back_at ? '<span class="tag ng">取り消し済み' + (r.rolled_back_by ? '（' + esc(r.rolled_back_by) + '）' : '') + '</span>' : (r.backup_rows ? '<button class="btn sm danger" data-rb="' + r.id + '">取り消す</button>' : '<span class="muted">—</span>');
-        return '<tr><td>' + esc(r.ts.replace('T', ' ').slice(0, 16)) + '</td><td>' + esc(r.filename) + '</td><td>' + esc(r.source) + '</td><td>' + (r.kind === 'update' ? '更新' : r.kind === 'fill' ? '空欄埋め' : '通常') + '</td><td>' + r.total + '</td><td>' + r.inserted + '</td><td>' + r.updated + '</td><td>' + r.skipped + '</td><td>' + r.invalid + '</td><td>' + act + '</td></tr>';
+        return '<tr><td>' + esc(C.jst(r.ts)) + '</td><td>' + esc(r.filename) + '</td><td>' + esc(r.source) + '</td><td>' + (r.kind === 'update' ? '更新' : r.kind === 'fill' ? '空欄埋め' : '通常') + '</td><td>' + r.total + '</td><td>' + r.inserted + '</td><td>' + r.updated + '</td><td>' + r.skipped + '</td><td>' + r.invalid + '</td><td>' + act + '</td></tr>';
       }).join('') || '<tr><td colspan="10" class="muted">まだありません</td></tr>';
       Array.prototype.forEach.call($('histTbl').querySelectorAll('[data-rb]'), function (b) {
         b.addEventListener('click', function () {
@@ -1590,7 +1591,7 @@
       var n = $('inboxN'); n.textContent = j.pending; n.hidden = !j.pending;
       $('inboxTbl').querySelector('tbody').innerHTML = j.items.map(function (r) {
         var st = r.status === 'imported' ? '<span class="tag ok">取り込み済み</span>' : r.status === 'failed' ? '<span class="tag ng">失敗</span>' : '<span class="tag warn">未処理</span>';
-        return '<tr data-id="' + r.id + '"><td class="muted">' + esc(r.ts.replace('T', ' ').slice(0, 16)) + '</td><td>' + esc(r.filename) + ' <span class="muted">' + Math.round((r.bytes || 0) / 1024) + 'KB' + (r.source ? ' ・ ' + esc(r.source) : '') + '</span><div class="muted">' + esc(r.message || '') + '</div></td><td>' + st + '</td><td class="row">' + (r.status === 'pending' ? '<button class="btn sm solid" data-ib="open">取り込む</button>' : '') + '<button class="btn sm danger" data-ib="delete">消す</button></td></tr>';
+        return '<tr data-id="' + r.id + '"><td class="muted">' + esc(C.jst(r.ts)) + '</td><td>' + esc(r.filename) + ' <span class="muted">' + Math.round((r.bytes || 0) / 1024) + 'KB' + (r.source ? ' ・ ' + esc(r.source) : '') + '</span><div class="muted">' + esc(r.message || '') + '</div></td><td>' + st + '</td><td class="row">' + (r.status === 'pending' ? '<button class="btn sm solid" data-ib="open">取り込む</button>' : '') + '<button class="btn sm danger" data-ib="delete">消す</button></td></tr>';
       }).join('') || '<tr><td colspan="4" class="muted">まだ届いていません</td></tr>';
       Array.prototype.forEach.call($('inboxTbl').querySelectorAll('[data-ib]'), function (b) {
         b.addEventListener('click', function () {
@@ -1614,7 +1615,7 @@
       var box = $('issuesBox');
       if (!j.issues.length) { box.innerHTML = '<p class="muted">注意はありません。</p>'; return; }
       box.innerHTML = j.issues.map(function (is) {
-        var h = '<div class="issue" data-id="' + is.id + '"><div class="hd"><b>' + (is.kind === 'dup_db' ? '登録済みと重複' : is.kind === 'dup_file' ? 'ファイル内で重複' : is.kind === 'similar_name' ? '商品名が似ている（表記ゆれの疑い）' : esc(is.kind)) + ' — JAN ' + esc(is.jan) + '</b><span class="muted">' + esc(is.ts.replace('T', ' ').slice(0, 16)) + (is.status === 'resolved' ? ' ／ <span class="tag ok">解決済み: ' + esc(is.resolution) + (is.resolved_by ? '（' + esc(is.resolved_by) + '）' : '') + '</span>' : '') + '</span></div><p style="margin:0 0 8px;font-size:12.5px">' + esc(is.message) + '</p>';
+        var h = '<div class="issue" data-id="' + is.id + '"><div class="hd"><b>' + (is.kind === 'dup_db' ? '登録済みと重複' : is.kind === 'dup_file' ? 'ファイル内で重複' : is.kind === 'similar_name' ? '商品名が似ている（表記ゆれの疑い）' : esc(is.kind)) + ' — JAN ' + esc(is.jan) + '</b><span class="muted">' + esc(C.jst(is.ts)) + (is.status === 'resolved' ? ' ／ <span class="tag ok">解決済み: ' + esc(is.resolution) + (is.resolved_by ? '（' + esc(is.resolved_by) + '）' : '') + '</span>' : '') + '</span></div><p style="margin:0 0 8px;font-size:12.5px">' + esc(is.message) + '</p>';
         if (is.kind === 'dup_db' && is.existing && is.incoming) {
           h += '<div class="cmp">' + sideHtml('登録済み', is.existing, is.incoming) + sideHtml('届いたデータ', is.incoming, is.existing) + '</div>';
           if (is.status === 'open') h += '<div class="acts"><button class="btn sm" data-res="keep_existing">登録済みを残す</button><button class="btn sm" data-res="keep_incoming">届いた方で上書き</button><button class="btn sm" data-res="dismiss">閉じる（何もしない）</button></div>';
@@ -1658,7 +1659,7 @@
       if (!j.ok || seq !== P.seq) return;
       $('prodCount').textContent = j.total + '件中 ' + (j.total ? P.offset + 1 : 0) + '〜' + Math.min(j.total, P.offset + j.products.length);
       $('prodTbl').querySelector('tbody').innerHTML = j.products.map(function (p) {
-        return '<tr><td><input type="checkbox" class="sel" value="' + esc(p.jan) + '"></td><td>' + (p.images[0] ? '<img class="th" src="' + esc(p.images[0].thumb_url || p.images[0].url) + '" alt="">' : '<span class="th"></span>') + ' <span class="muted">' + p.image_count + '</span></td><td>' + (p.sku ? esc(p.sku) : '<button class="btn sm" data-sku="' + esc(p.jan) + '">入れる</button>') + '</td><td>' + esc(p.jan) + (/^20\d{11}$/.test(p.jan) && /仮コード/.test(p.source || '') ? ' <span class="tag">仮</span>' : '') + (p.ec_jan ? ' <span class="tag" title="SalonPro には頭の 0 を外した ' + esc(p.ec_jan) + ' で登録されています（写真はその JAN で送ります）">SalonPro: ' + esc(p.ec_jan) + '</span>' : '') + '</td><td><a href="#" class="nmEdit" data-edit="' + esc(p.jan) + '" title="クリックで直す">' + esc(p.name) + '</a></td><td>' + esc(C.fmtYen(p.price_ex)) + '</td><td>' + esc(C.fmtYen(p.price_in)) + '</td><td>' + esc(fmtAmt(p)) + '</td><td>' + esc(p.maker) + '</td><td>' + esc(p.brand) + '</td><td>' + (p.ready ? '<span class="tag ok">可</span>' : '<span class="tag ng" title="写真あり・商品コードあり・価格あり・撮り直し無し が条件">不可</span>') + '</td><td>' + (p.ec_synced_at && p.ec_synced_at >= p.updated_at ? '<span class="tag ok">済</span>' : '<span class="tag">未</span>') + (p.ec_push_status && p.ec_push_status !== 'ok' ? ' <span class="tag ng" title="' + esc(p.ec_push_msg || p.ec_push_status) + '">送信×</span>' : '') + '</td><td class="muted">' + esc(p.updated_at.slice(0, 10)) + '</td><td class="muted">' + esc(p.updated_by || '') + '</td><td class="row"><button class="btn sm" data-edit="' + esc(p.jan) + '">編集</button><a class="btn sm" href="./index.html?jan=' + esc(p.jan) + '&back=list" data-photo="1">写真</a><button class="btn sm danger" data-del="' + esc(p.jan) + '">削除</button></td></tr>';
+        return '<tr><td><input type="checkbox" class="sel" value="' + esc(p.jan) + '"></td><td>' + (p.images[0] ? '<img class="th" src="' + esc(p.images[0].thumb_url || p.images[0].url) + '" alt="">' : '<span class="th"></span>') + ' <span class="muted">' + p.image_count + '</span></td><td>' + (p.sku ? esc(p.sku) : '<button class="btn sm" data-sku="' + esc(p.jan) + '">入れる</button>') + '</td><td>' + esc(p.jan) + (/^20\d{11}$/.test(p.jan) && /仮コード/.test(p.source || '') ? ' <span class="tag">仮</span>' : '') + (p.ec_jan ? ' <span class="tag" title="SalonPro には頭の 0 を外した ' + esc(p.ec_jan) + ' で登録されています（写真はその JAN で送ります）">SalonPro: ' + esc(p.ec_jan) + '</span>' : '') + '</td><td><a href="#" class="nmEdit" data-edit="' + esc(p.jan) + '" title="クリックで直す">' + esc(p.name) + '</a></td><td>' + esc(C.fmtYen(p.price_ex)) + '</td><td>' + esc(C.fmtYen(p.price_in)) + '</td><td>' + esc(fmtAmt(p)) + '</td><td>' + esc(p.maker) + '</td><td>' + esc(p.brand) + '</td><td>' + (p.ready ? '<span class="tag ok">可</span>' : '<span class="tag ng" title="写真あり・商品コードあり・価格あり・撮り直し無し が条件">不可</span>') + '</td><td>' + (p.ec_synced_at && p.ec_synced_at >= p.updated_at ? '<span class="tag ok">済</span>' : '<span class="tag">未</span>') + (p.ec_push_status && p.ec_push_status !== 'ok' ? ' <span class="tag ng" title="' + esc(p.ec_push_msg || p.ec_push_status) + '">送信×</span>' : '') + '</td><td class="muted">' + esc(C.jst(p.updated_at, 0, 10)) + '</td><td class="muted">' + esc(p.updated_by || '') + '</td><td class="row"><button class="btn sm" data-edit="' + esc(p.jan) + '">編集</button><a class="btn sm" href="./index.html?jan=' + esc(p.jan) + '&back=list" data-photo="1">写真</a><button class="btn sm danger" data-del="' + esc(p.jan) + '">削除</button></td></tr>';
       }).join('') || '<tr><td colspan="15" class="muted">該当なし</td></tr>';
       $('selAll').checked = false; updateSel();
       Array.prototype.forEach.call($('prodTbl').querySelectorAll('[data-sku]'), function (b) {
@@ -1983,7 +1984,7 @@
       RV.items = j.images;
       $('rvCount').textContent = j.total + '枚中 ' + (j.total ? RV.offset + 1 : 0) + '〜' + Math.min(j.total, RV.offset + j.images.length);
       $('rvGrid').innerHTML = j.images.map(function (im, i) {
-        return '<div class="rv ' + (im.review || '') + '" data-i="' + i + '"><input type="checkbox" class="pick" title="選ぶ（まとめて削除・OK）"><img src="' + esc(im.url) + '" alt="" loading="lazy"><div class="b"><div class="nm">' + esc(im.name) + '</div>' + (im.quality_warn ? '<div><span class="tag warn">自動チェック: ' + esc(im.quality_warn) + '</span></div>' : '') + '<div class="muted">' + esc(im.jan) + ' ・ ' + im.slot + '枚目 ・ ' + esc(im.created_by || '') + ' ・ ' + esc((im.created_at || '').slice(5, 16).replace('T', ' ')) + '</div>' +
+        return '<div class="rv ' + (im.review || '') + '" data-i="' + i + '"><input type="checkbox" class="pick" title="選ぶ（まとめて削除・OK）"><img src="' + esc(im.url) + '" alt="" loading="lazy"><div class="b"><div class="nm">' + esc(im.name) + '</div>' + (im.quality_warn ? '<div><span class="tag warn">自動チェック: ' + esc(im.quality_warn) + '</span></div>' : '') + '<div class="muted">' + esc(im.jan) + ' ・ ' + im.slot + '枚目 ・ ' + esc(im.created_by || '') + ' ・ ' + esc(C.jst(im.created_at, 5, 16)) + '</div>' +
           '<div class="row" style="margin-top:6px"><button class="btn sm" data-rv="ok">OK</button><button class="btn sm danger" data-rv="retake">撮り直し</button>' + (im.review ? '<button class="btn sm" data-rv="clear">取消</button>' : '') + '<button class="btn sm" data-rv="edit" title="回転・切り抜き・明るさなどを直して差し替える" style="margin-left:auto">加工</button><button class="btn sm" data-rv="delete" title="この写真を消す（後ろの写真が前に詰まります）">削除</button></div>' +
           '<input class="note" placeholder="撮り直しの理由（ピンぼけ・傾き・影 など）" value="' + esc(im.review_note || '') + '"></div></div>';
       }).join('') || '<p class="muted">該当する写真はありません</p>';
@@ -2255,16 +2256,16 @@
       setPushN(j.pending);
       $('pushState').innerHTML = j.ec.has_key
         ? (j.ec.connected === false ? '<b>SalonPro につながっていません:</b> ' + esc(String(j.ec.status || '').replace(/^ng:\s*/, '')) + '<br>「設定」タブの「EC（SalonPro）へ写真を送る」で、発行時に表示された spk_…_… の全体を貼り直してください。<br>' : '')
-          + '送り先: <code>' + esc(j.ec.url) + '</code>' + (j.ec.auto ? '（写真を撮ったら<b>自動で送る</b>）' : '（自動送信は切っています。下のボタンで送ります）') + (j.last ? ' — 最後に送ったのは ' + esc(j.last.slice(0, 16).replace('T', ' ')) : '')
+          + '送り先: <code>' + esc(j.ec.url) + '</code>' + (j.ec.auto ? '（写真を撮ったら<b>自動で送る</b>）' : '（自動送信は切っています。下のボタンで送ります）') + (j.last ? ' — 最後に送ったのは ' + esc(C.jst(j.last)) : '')
         : '<b>SalonPro のキーがまだ設定されていません。</b>「設定」タブの「EC（SalonPro）へ写真を送る」でキーを入れてください。';
       $('btnPushGo').disabled = !j.ec.has_key; $('btnPushAll').disabled = !j.ec.has_key;
       $('pushKpis').innerHTML = [['送信待ち', j.pending, j.pending ? 'ng' : 'ok'], ['送信ずみ', j.sent, 'ok'], ['送れなかった', j.failed, j.failed ? 'ng' : 'ok']]
         .map(function (k) { return '<div class="kpi ' + (k[2] || '') + '"><div class="l">' + k[0] + '</div><div class="n">' + k[1] + '</div></div>'; }).join('');
       $('pushTbl').querySelector('tbody').innerHTML = PUSH.items.map(function (p) {
-        return '<tr><td>' + esc(p.sku || '') + '</td><td>' + esc(p.jan) + '</td><td>' + esc(p.name || '') + '</td><td>' + (p.image_count || 0) + '</td><td class="muted">' + (p.ec_push_at ? esc(p.ec_push_at.slice(0, 16).replace('T', ' ')) + (p.ec_push_status === 'ok' ? '' : ' / ' + esc(p.ec_push_status || '')) : 'まだ') + '</td><td><button class="btn sm" data-push1="' + esc(p.jan) + '">この商品だけ送る</button></td></tr>';
+        return '<tr><td>' + esc(p.sku || '') + '</td><td>' + esc(p.jan) + '</td><td>' + esc(p.name || '') + '</td><td>' + (p.image_count || 0) + '</td><td class="muted">' + (p.ec_push_at ? esc(C.jst(p.ec_push_at)) + (p.ec_push_status === 'ok' ? '' : ' / ' + esc(p.ec_push_status || '')) : 'まだ') + '</td><td><button class="btn sm" data-push1="' + esc(p.jan) + '">この商品だけ送る</button></td></tr>';
       }).join('') || '<tr><td colspan="6" class="muted">送信待ちはありません</td></tr>';
       $('pushErr').querySelector('tbody').innerHTML = (j.errors || []).map(function (p) {
-        return '<tr><td>' + esc(p.jan) + '</td><td>' + esc(p.name || '') + '</td><td class="muted">' + esc((p.ec_push_at || '').slice(0, 16).replace('T', ' ')) + '</td><td>' + esc(p.ec_push_msg || p.ec_push_status || '') + '</td><td><button class="btn sm" data-push1="' + esc(p.jan) + '">もう一度送る</button></td></tr>';
+        return '<tr><td>' + esc(p.jan) + '</td><td>' + esc(p.name || '') + '</td><td class="muted">' + esc(C.jst(p.ec_push_at)) + '</td><td>' + esc(p.ec_push_msg || p.ec_push_status || '') + '</td><td><button class="btn sm" data-push1="' + esc(p.jan) + '">もう一度送る</button></td></tr>';
       }).join('') || '<tr><td colspan="5" class="muted">ありません</td></tr>';
     }).catch(handleErr);
   }
@@ -2313,7 +2314,7 @@
   // SalonPro の接続状態（設定タブ・EC 送信タブ共通）
   function ecStateHtml(hasKey, url, status, at) {
     if (!hasKey) return 'キー: 未設定';
-    var when = at ? '（' + esc(at.slice(0, 16).replace('T', ' ')) + '）' : '';
+    var when = at ? '（' + esc(C.jst(at)) + '）' : '';
     if (!status) return 'キー: 設定ずみ・接続はまだ確認していません（' + esc(url || 'https://pro-console.salon.town') + '）';
     if (/^ok/.test(status)) return '<span class="tag ok">つながっています</span> ' + esc(url || 'https://pro-console.salon.town') + ' ' + when;
     return '<span class="tag ng">つながっていません</span> ' + esc(status.replace(/^ng:\s*/, '')) + ' ' + when;
@@ -2328,7 +2329,7 @@
       $('acKeyState').textContent = a.has_api_key ? '連携キー: 発行済み（キー自体は発行時にだけ表示）' : '連携キー: 未発行';
       $('btnAcKey').textContent = a.has_api_key ? '連携キーを再発行' : '連携キーを発行'; $('btnAcKeyRevoke').hidden = !a.has_api_key;
       $('acWebhook').value = a.webhook_url || ''; $('btnAcWebhookTest').hidden = !a.webhook_url; $('btnAcWebhookClear').hidden = !a.webhook_url;
-      $('acWebhookState').textContent = a.webhook_url ? (a.webhook_last_at ? '最終送信 ' + a.webhook_last_at.slice(0, 16).replace('T', ' ') + ' → ' + a.webhook_last_status : '設定済み（まだ送っていません）') : '';
+      $('acWebhookState').textContent = a.webhook_url ? (a.webhook_last_at ? '最終送信 ' + C.jst(a.webhook_last_at) + ' → ' + a.webhook_last_status : '設定済み（まだ送っていません）') : '';
       $('acInbox').textContent = acInboxFull || (j.inbox_url ? j.inbox_url + '（全体は発行したときだけ表示します。分からなくなったら再発行してください）' : '未発行'); $('btnAcInboxRevoke').hidden = !j.inbox_url;
       $('acEcUrl').value = a.ec_url || ''; $('acEcKey').value = ''; $('acEcAuto').checked = !!a.ec_auto;
       $('btnAcEcTest').hidden = !a.has_ec_key; $('btnAcEcClear').hidden = !a.has_ec_key;
@@ -2525,7 +2526,7 @@
         });
       });
       if (!files.length) throw new Error('写真のある商品がありません');
-      var stamp = new Date().toISOString().slice(0, 10), fname = 'seam-photos-' + (nameBy === 'sku' ? 'id' : 'jan') + '-' + stamp;
+      var stamp = C.localDay(), fname = 'seam-photos-' + (nameBy === 'sku' ? 'id' : 'jan') + '-' + stamp;
       return zipFiles(files, fname, st, prog);
     }).then(function (r) { if (r) toast('zip を作りました（' + r.files + ' 枚 / ' + r.parts + ' ファイル）'); })
       .catch(function (e) { if (e && e.name === 'AbortError') { st.textContent = '中止しました'; return; } handleErr(e); })
@@ -2535,12 +2536,16 @@
   function zipFiles(files, fname, st, prog) {
     var PART = 300 * 1048576, CONC = 6, done = 0, failed = [], parts = 0;
     var listCsv = ['ファイル名,商品ID,JAN,商品名,枚目'];
-    var writer = null, chunks = null, sinkStream = null;
+    var writer = null, chunks = null, sinkStream = null, noPicker = false;
     function newSink(partNo) {
       parts++;
-      if (window.showSaveFilePicker && partNo === 1) {
+      if (window.showSaveFilePicker && partNo === 1 && !noPicker) {
         return window.showSaveFilePicker({ suggestedName: fname + '.zip', types: [{ description: 'zip', accept: { 'application/zip': ['.zip'] } }] }).then(function (h) { return h.createWritable(); }).then(function (ws) {
           sinkStream = ws; return { write: function (u8) { return ws.write(u8); }, close: function () { return ws.close(); }, streaming: true };
+        }).catch(function (e) {
+          // 中止は中止のまま。押してから時間がたって保存先を選べなかった（SecurityError）などは、ふつうのダウンロードに切り替える（何も保存されずに終わっていた）
+          if (e && e.name === 'AbortError') throw e;
+          noPicker = true; parts--; return newSink(partNo);
         });
       }
       chunks = [];
