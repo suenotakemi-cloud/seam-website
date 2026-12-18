@@ -23,7 +23,7 @@
 //   ・同じファイル内で JAN が被る … ブラウザが検知。決めなければ登録せず pim_issues(kind=dup_file) に積む
 //   ・登録済みと JAN が被る     … 'check' で知らせる。決めなければ登録せず pim_issues(kind=dup_db) に積む
 //   いずれも画面で「どちらを残す」を選ぶと、そのときだけ保存される（issues.js）
-import { json, cleanJan, janShapeOk, sanitizeProduct, upsertStmt, nowIso, userOf, loadDict, applyDict, logChanges, notifyWebhook, PRODUCT_COLS, imageKey, blobDelete, SLOT_MAX } from './_lib.js';
+import { json, cleanJan, janShapeOk, sanitizeProduct, upsertStmt, nowIso, userOf, loadDict, applyDict, logChanges, notifyWebhook, PRODUCT_COLS, jstText, imageKey, blobDelete, SLOT_MAX } from './_lib.js';
 
 // 注意に残す「登録済み」の写し。元 CSV の行（raw）が長くて 20000 字に収まらないときは raw を外す（途中で切ると読めなくなり、
 //   「届いた方で上書き」の確認（updated_at の比較）がいつまでも通らなくなる）
@@ -119,15 +119,26 @@ export async function commitProducts(context, account, by, b) {
       // 元CSVの行は「上書き」でなく「足す」（改定CSVの2列で22列を潰さない）。更新した列は元CSVの列名で差し替える
       const patch = {};
       fs.forEach((f) => { const h = rawHeaderOf[f]; if (h && p[f] != null) patch[h] = String(p[f]); });
-      if (Object.keys(patch).length) { sets.push('raw=json_patch(COALESCE(raw, \'{}\'), ?)'); vals.push(JSON.stringify(patch)); }
+      if (Object.keys(patch).length) { sets.push('raw=CASE WHEN raw IS NULL OR NOT json_valid(raw) THEN ? ELSE json_patch(raw, ?) END'); vals.push(JSON.stringify(patch), JSON.stringify(patch)); } // 壊れた raw（前に長さで切られたもの）でも止まらない
       sets.push('updated_at=?', 'updated_by=?', 'import_id=?'); vals.push(ts, by || null, importId);
       return env.DB.prepare('UPDATE pim_products SET ' + sets.join(', ') + ' WHERE account_id=? AND jan=?').bind(...vals, acct, p.jan);
+    };
+    // この取り込みの控えに「変更記録の番号」がもう付いている JAN（送り直しで、最初の保存が記録まで済んでいたもの）
+    const loggedJans = async (jans) => {
+      const out = new Set();
+      for (let u = 0; u < jans.length; u += 90) {
+        const part = jans.slice(u, u + 90);
+        const rs = await env.DB.prepare('SELECT jan FROM pim_import_backup WHERE import_id=? AND account_id=? AND chg_id IS NOT NULL AND jan IN (' + part.map(() => '?').join(',') + ')').bind(importId, acct, ...part).all();
+        (rs.results || []).forEach((r) => out.add(r.jan));
+      }
+      return out;
     };
     for (let i = 0; i < products.length; i += 50) {
       const chunk = products.slice(i, i + 50);
       // 取り消し用に「前の状態」を残す（無かった＝NULL。同じ取り込みで2回目以降は最初のものを残す）
+      // 「前の状態」は切らずに残す（途中で切ると JSON として読めず、取り消しで戻せなかった）
       const backupOf = (rows, before) => rows.map((x) => env.DB.prepare('INSERT OR IGNORE INTO pim_import_backup(import_id, account_id, jan, before) VALUES(?,?,?,?)')
-        .bind(importId, acct, x.p.jan, before[x.p.jan] ? JSON.stringify(before[x.p.jan]).slice(0, 60000) : null));
+        .bind(importId, acct, x.p.jan, before[x.p.jan] ? JSON.stringify(before[x.p.jan]) : null));
       const plain = chunk.filter((x) => x.mode !== 'fill');
       if (importId && plain.length) await env.DB.batch(backupOf(plain, await loadExisting(plain.map((x) => x.p.jan))));
       // 空欄埋め: 登録済みなら「空の列だけ」UPDATE（埋める列が無ければ何もしない）。未登録は fill_new のときだけ新規
@@ -143,7 +154,24 @@ export async function commitProducts(context, account, by, b) {
         if (st.length) {
           if (importId) await env.DB.batch(backupOf(stIdx, cur)); // 実際に触る行だけ「前の状態」を残す（触らない JAN を取り消しで消さないため）
           const rs = await env.DB.batch(st);
-          stIdx.forEach((x, k) => { const ch = rs[k] && rs[k].meta ? rs[k].meta.changes : 1; if (x.isNew) { if (ch) inserted++; else { unchanged++; noLog.add(x.p.jan); } } else if (ch) filled++; else { unchanged++; noLog.add(x.p.jan); } });
+          const lost = []; // 書かなかった行（読んだあとに他で入った・埋める欄が埋まっていた）
+          stIdx.forEach((x, k) => { const ch = rs[k] && rs[k].meta ? rs[k].meta.changes : 1; if (x.isNew) { if (ch) inserted++; else lost.push(x); } else if (ch) filled++; else { unchanged++; noLog.add(x.p.jan); lost.push(x); } });
+          if (importId && lost.length) {
+            // 新規のつもりが既にあった行のうち、この取り込み自身が入れたもの（送り直し）は「入れた」のまま控えを残す。
+            //   それ以外（他の人が先に入れた・書かなかった）は控えを消す（残すと、取り消しでその人の商品を消したり古い内容に戻したりしていた）
+            const now = await loadExisting(lost.map((x) => x.p.jan));
+            const logged = await loggedJans(lost.filter((x) => x.isNew && now[x.p.jan] && now[x.p.jan].import_id === importId).map((x) => x.p.jan));
+            const drop = [];
+            lost.forEach((x) => {
+              if (!x.isNew) { if (!(now[x.p.jan] && now[x.p.jan].import_id === importId)) drop.push(x.p.jan); return; } // 送り直しで、最初の保存が埋め済みの行の控えは残す
+              if (now[x.p.jan] && now[x.p.jan].import_id === importId) { inserted++; mineAgain++; if (logged.has(x.p.jan)) noLog.add(x.p.jan); }
+              else { unchanged++; noLog.add(x.p.jan); drop.push(x.p.jan); }
+            });
+            for (let u = 0; u < drop.length; u += 90) {
+              const part = drop.slice(u, u + 90);
+              await env.DB.prepare('DELETE FROM pim_import_backup WHERE import_id=? AND account_id=? AND jan IN (' + part.map(() => '?').join(',') + ')').bind(importId, acct, ...part).run();
+            }
+          } else lost.forEach((x) => { if (x.isNew) { unchanged++; noLog.add(x.p.jan); } });
         }
       }
       const rest = plain;
@@ -163,9 +191,15 @@ export async function commitProducts(context, account, by, b) {
       //   注意にせず「入れた」に数え、取り消し用の控え（前は無かった）も残す（消すと、取り消しで消えなくなる）
       if (importId && conflictJans.length) {
         const mine = await loadExisting(conflictJans.slice());
+        const logged = await loggedJans(conflictJans.filter((j) => mine[j] && mine[j].import_id === importId));
         for (let q = conflictJans.length - 1; q >= 0; q--) {
           const j = conflictJans[q], ex = mine[j];
-          if (ex && ex.import_id === importId) { conflictJans.splice(q, 1); const u = untouched.indexOf(j); if (u >= 0) untouched.splice(u, 1); conflicts--; inserted++; mineAgain++; noLog.add(j); } // 記録・控えの番号はそのまま（最初の保存のもの。その後のスマホの修正を「取り込みより前」にしない）
+          if (ex && ex.import_id === importId) {
+            conflictJans.splice(q, 1); const u = untouched.indexOf(j); if (u >= 0) untouched.splice(u, 1); conflicts--; inserted++; mineAgain++;
+            // 記録・控えの番号はそのまま（最初の保存のもの。その後のスマホの修正を「取り込みより前」にしない）。
+            //   ただし最初の保存が記録を書く前に止まっていたら（控えに番号が無い）、ここで記録する（EC に伝わらず、取り消しで後の修正まで消していた）
+            if (logged.has(j)) noLog.add(j);
+          }
         }
       }
       if (missing.length) { // 更新対象が無かった＝新規。入れる
@@ -202,7 +236,7 @@ export async function commitProducts(context, account, by, b) {
         " AND NOT (? = 1 AND ? IN ('dup_file','similar_name') AND EXISTS (SELECT 1 FROM pim_issues WHERE account_id=? AND kind=? AND jan=? AND status='open'))"
       ).bind(acct, ts, importId, kind, jn, msg,
         is.existing ? snapJson(is.existing) : null,
-        is.incoming ? JSON.stringify(is.incoming).slice(0, 60000) : null,
+        is.incoming ? incomingJson(is.incoming) : null,
         importId, acct, importId, kind, jn, msg, b.sync ? 1 : 0, kind, acct, kind, jn);
     });
     let issuesIn = 0; // 実際に積んだ注意の数（同じ注意を積まなかった分は数えない）
@@ -225,6 +259,13 @@ export async function commitProducts(context, account, by, b) {
       }
     }
     return { ok: true, inserted, updated, conflicts, conflict_jans: conflictJans.slice(0, 500), filled, unchanged, unknown: unknownJans.length, unknown_jans: unknownJans.slice(0, 50), issues: issuesIn };
+}
+
+// 注意の「届いた内容」。長すぎるときは元の行（raw）を外す（途中で切ると JSON が壊れ、「届いた方で上書き」が選べなかった）
+function incomingJson(x) {
+  let t = JSON.stringify(x);
+  if (t.length > 60000 && x && typeof x === 'object') { const y = Object.assign({}, x); delete y.raw; t = JSON.stringify(y); }
+  return t.length > 60000 ? null : t;
 }
 
 export async function onRequestPost(context) {
@@ -273,7 +314,9 @@ export async function onRequestPost(context) {
     const importId = parseInt(b.import_id, 10) || 0;
     const imp = await env.DB.prepare('SELECT * FROM pim_imports WHERE id=? AND account_id=?').bind(importId, acct).first();
     if (!imp) return json({ ok: false, reason: 'not_found' }, 404);
-    if (imp.rolled_back_at) return json({ ok: false, reason: 'already', message: 'この取り込みは既に取り消されています（' + imp.rolled_back_at.slice(0, 16).replace('T', ' ') + '）' }, 409);
+    if (imp.rolled_back_at) return json({ ok: false, reason: 'already', message: 'この取り込みは既に取り消されています（' + jstText(imp.rolled_back_at) + '）' }, 409);
+    // 変更の記録は 90 日で捨てるので、それより古い取り込みは「あとで直された商品」を見分けられない。直した内容を古い内容で消さないよう、取り消さない
+    if (imp.ts && Date.now() - Date.parse(imp.ts) > 85 * 86400000) return json({ ok: false, reason: 'too_old', message: 'この取り込みは 85 日より前のため取り消せません（そのあとに直した商品を見分けられないため）。直したい商品は、商品一覧で直すか、新しいファイルを取り込んでください' }, 409);
     // 先に「取り消し中」の印を付けて、2人が同時に押しても1回だけ走るようにする
     const ts = nowIso();
     const lock = await env.DB.prepare('UPDATE pim_imports SET rolled_back_at=?, rolled_back_by=? WHERE id=? AND account_id=? AND rolled_back_at IS NULL').bind(ts, by || null, importId, acct).run();
@@ -287,7 +330,9 @@ export async function onRequestPost(context) {
     try {
     // 済んだ行の控えは消しながら進む（途中で止まってもう一度押したとき、続きから。戻した行を「後から直された」と取り違えない）
     for (let guard = 0; guard < 2000; guard++) {
-      const rs = await env.DB.prepare("SELECT b.jan, b.before, b.chg_id, EXISTS(SELECT 1 FROM pim_changes c WHERE c.account_id=b.account_id AND c.jan=b.jan AND c.kind IN ('product','delete') AND c.id>b.chg_id) AS later FROM pim_import_backup b WHERE b.import_id=? AND b.account_id=? ORDER BY b.jan LIMIT 90").bind(importId, acct).all();
+      // later … この取り込みの記録より後に、その商品の変更の記録があるか。控えに記録の番号が無いとき（11/27 より前の取り込み・保存が記録の前に止まったもの）は、
+      //   取り込みを始めた時刻より後の記録が 2 つ以上（取り込み自身の 1 つ＋だれかの修正）あれば「あとで直された」とみなす（番号が無いと必ず戻していた）
+      const rs = await env.DB.prepare("SELECT b.jan, b.before, b.chg_id, CASE WHEN b.chg_id IS NULL THEN (SELECT COUNT(*) FROM pim_changes c WHERE c.account_id=b.account_id AND c.jan=b.jan AND c.kind IN ('product','delete') AND c.ts>?) >= 2 ELSE EXISTS(SELECT 1 FROM pim_changes c WHERE c.account_id=b.account_id AND c.jan=b.jan AND c.kind IN ('product','delete') AND c.id>b.chg_id) END AS later FROM pim_import_backup b WHERE b.import_id=? AND b.account_id=? ORDER BY b.jan LIMIT 90").bind(imp.ts || '', importId, acct).all();
       const rows = rs.results || [];
       if (!rows.length) break;
       const cur = await loadExisting(rows.map((r) => r.jan));

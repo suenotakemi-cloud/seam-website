@@ -1572,6 +1572,7 @@
     C.Outbox.flush(function (it, j) {
       if (j && state.product && state.product.jan === it.fields.jan) {
         if (j.images) { state.product.images = j.images; state.product.image_count = j.images.length; }
+        if (j.product_updated_at) state.product.updated_at = j.product_updated_at; // 写真を足すと商品の更新日時が進む。追わないと、続けて商品情報を保存したときに「ほかで変更」ではじかれていた
         // 送り終えた（登録できた・登録できないと決まった）1 枚ぶんの「送信待ち」だけ外す（まだ送っていない写真の印は残す。残ると最新を取りに行かなくなる）
         var ks = Object.keys(state.busy).filter(function (k) { return state.busy[k].pending; }).sort();
         if (ks.length) { var bz = state.busy[ks[0]]; if (bz.preview && /^blob:/.test(bz.preview)) { try { URL.revokeObjectURL(bz.preview); } catch (e) { /* */ } } delete state.busy[ks[0]]; }
@@ -1617,10 +1618,12 @@
     if (box.classList.contains('open')) { box.classList.remove('open'); return; }
     $('eName').value = p.name || ''; $('ePrice').value = p.price == null ? '' : p.price;
     $('eTaxEx').classList.toggle('on', !p.tax_included); $('eTaxIn').classList.toggle('on', !!p.tax_included);
-    $('eAmount').value = p.amount == null ? '' : p.amount; $('eUnit').value = p.unit || '';
+    $('eAmount').value = p.amount == null ? '' : p.amount; setUnit($('eUnit'), p.unit);
     $('eMaker').value = p.maker || ''; $('eBrand').value = p.brand || ''; $('eSku').value = p.sku || '';
     box.classList.add('open');
   });
+  // 単位の選択肢に無い単位（取り込みで入った「錠」「箱」「組」など）は、その場で選択肢を足して残す（足さないと空になり、保存で単位が消えていた）
+  function setUnit(sel, v) { v = v == null ? '' : String(v); if (v && !Array.prototype.some.call(sel.options, function (o) { return o.value === v; })) { var o = document.createElement('option'); o.textContent = v; o.value = v; sel.appendChild(o); } sel.value = v; }
   // 数の欄（価格・内容量）: 全角の数字・カンマ・円記号も読む。数として読めなければ NaN（保存を止めて知らせる）
   function numIn(v, isInt) {
     var t = String(v == null ? '' : v).replace(/[０-９．，－]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).replace(/[,，\s円¥￥]/g, '').trim();

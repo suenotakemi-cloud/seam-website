@@ -122,8 +122,8 @@
     var s = toHalf(raw).trim().toLowerCase();
     if (!s) return null;
     if (/非課税|免税|不課税|対象外|^0%?$/.test(s)) return 0;
-    if (/軽減|^8%?$/.test(s)) return 8;
-    if (/標準|^10%?$/.test(s)) return 10;
+    if (/軽減|^8%?$|(^|[^0-9.])8\s*%/.test(s)) return 8;      // 「税込8%」「内税(8%)」「8%税込」も 8
+    if (/標準|^10%?$|(^|[^0-9.])10\s*%/.test(s)) return 10;
     return null;
   }
 

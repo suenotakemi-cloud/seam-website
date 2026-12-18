@@ -5,7 +5,7 @@
 //     source     … 取り込んだ CSV そのままの列（例: 菊池 CSV の 22 列）＋ 画像1〜5 ＋ 画像枚数。
 //                  EC 側は「商品コード（商品ID）」で突き合わせる。見出しは最後に取り込んだファイルのもの
 //     images     … 商品ID（元商品コード）・JAN・商品名・画像1〜5・画像枚数 だけ（EC 側が既に商品を持っているとき）
-import { READY_SQL, json, imageUrl, loadImages } from './_lib.js';
+import { READY_SQL, json, imageUrl, loadImages, jstStamp } from './_lib.js';
 
 const COLS = [
   ['jan', 'JAN'], ['name', '商品名'],
@@ -57,7 +57,7 @@ export async function onRequestGet({ request, env, data }) {
     if (format !== 'source') delete o.raw;
     return o;
   });
-  const stamp = new Date().toISOString().slice(0, 10);
+  const stamp = jstStamp().slice(0, 10); // 日本時間の日付（朝 9 時前に前の日の日付になっていた）
   const fname = 'seam-products-' + data.account.login_id + '-' + stamp;
   const csvResponse = (lines, name) => new Response('\uFEFF' + lines.join('\r\n') + '\r\n', {
     headers: { 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'no-store', 'content-disposition': 'attachment; filename="' + name + '.csv"' },

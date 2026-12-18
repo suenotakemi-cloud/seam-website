@@ -72,7 +72,6 @@ CREATE TABLE IF NOT EXISTS pim_products (
   PRIMARY KEY (account_id, jan)
 );
 CREATE INDEX IF NOT EXISTS idx_pim_products_nkey  ON pim_products(account_id, name_key);
-CREATE INDEX IF NOT EXISTS idx_pim_images_phash   ON pim_images(account_id, phash);
 CREATE INDEX IF NOT EXISTS idx_pim_products_name  ON pim_products(account_id, name);
 CREATE INDEX IF NOT EXISTS idx_pim_products_maker ON pim_products(account_id, maker);
 CREATE INDEX IF NOT EXISTS idx_pim_products_imgs  ON pim_products(account_id, image_count);
@@ -101,6 +100,7 @@ CREATE TABLE IF NOT EXISTS pim_images (
   has_thumb      INTEGER NOT NULL DEFAULT 0,-- 300px のサムネ（<slot>_s.webp）があるか
   PRIMARY KEY (account_id, jan, slot)       -- ★この主キーが「同時登録の取り合い」を裁く（slot=auto は INSERT が通った人の番号）
 );
+CREATE INDEX IF NOT EXISTS idx_pim_images_phash   ON pim_images(account_id, phash);
 
 -- ▼ 取り込み履歴（CSV 1ファイル＝1行）
 CREATE TABLE IF NOT EXISTS pim_imports (
