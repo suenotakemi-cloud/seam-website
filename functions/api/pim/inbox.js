@@ -8,7 +8,7 @@
 //   POST /api/pim/inbox（ログイン）{ action:'done'|'delete', id } … 手で取り込んだ／消す
 //   メール転送のしくみは workers/pim-inbox-email.js（Cloudflare Email Routing）
 import PN from '../../../js/pim-normalize.js'; // UMD。バンドル時は CommonJS 扱いで default に入る。素の ESM なら self.PimNormalize
-import { json, nowIso, blobPut, blobGet, blobDelete, hasDb, ensureSchema } from './_lib.js';
+import { json, nowIso, jstStamp, blobPut, blobGet, blobDelete, hasDb, ensureSchema } from './_lib.js';
 import { commitProducts } from './import.js';
 
 const N = (PN && PN.decodeBytes) ? PN : ((typeof self !== 'undefined' && self.PimNormalize) || globalThis.PimNormalize);
@@ -72,7 +72,7 @@ async function receive(context, key) {
   } else {
     buf = new Uint8Array(await request.arrayBuffer()); filename = new URL(request.url).searchParams.get('filename') || ''; source = new URL(request.url).searchParams.get('source') || '';
   }
-  filename = String(filename || 'inbox-' + ts.slice(0, 19).replace(/[:T]/g, '') + '.csv').slice(0, 200);
+  filename = String(filename || 'inbox-' + jstStamp(new Date(ts)).slice(0, 19).replace(/[:T]/g, '') + '.csv').slice(0, 200);
   source = String(source || '').replace(/\s+/g, ' ').trim().slice(0, 80);
   if (!buf.length) return json({ ok: false, reason: 'empty' }, 400);
   if (buf.length > MAX) return json({ ok: false, reason: 'too_large', message: 'ファイルが大きすぎます（' + Math.round(MAX / 1000) + 'KB まで）。PC の取り込み画面から入れてください' }, 413);

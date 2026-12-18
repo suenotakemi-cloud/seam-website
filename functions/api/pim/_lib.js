@@ -17,6 +17,9 @@ export function json(obj, status, extra) {
 export function hasDb(env) { return !!(env && env.DB && typeof env.DB.prepare === 'function'); }
 export function hasR2(env) { return !!(env && env.PRODUCT_IMAGES && typeof env.PRODUCT_IMAGES.put === 'function'); }
 export function nowIso() { return new Date().toISOString(); }
+// 日本時間の表示（画面・ファイル名に出す日時。保存は UTC の ISO のまま）
+export function jstText(iso) { const t = Date.parse(iso || ''); return isNaN(t) ? String(iso || '') : new Date(t + 9 * 3600000).toISOString().slice(0, 16).replace('T', ' '); }
+export function jstStamp(d) { return new Date((d ? d.getTime() : Date.now()) + 9 * 3600000).toISOString(); } // ISO 形だが日本時間の数字（ファイル名の日付・時刻用）
 
 // 担当者名（x-seam-user ヘッダ・URLエンコード済み）。複数人で同時に登録するとき「誰が入れたか」を残す
 export function userOf(request) {
@@ -475,7 +478,7 @@ export async function verifyStaff(env, token, accountId, pinHash) {
 export function upsertStmt(env, acct, p, importId, ts, by, mode) {
   const hasRaw = p.raw != null;
   const cols = ['account_id'].concat(PRODUCT_COLS, ['import_id', 'created_at', 'updated_at', 'updated_by'], hasRaw ? ['raw'] : []);
-  const vals = [acct].concat(PRODUCT_COLS.map((c) => p[c] == null ? null : p[c]), [importId == null ? null : importId, ts, ts, by || null], hasRaw ? [String(p.raw).slice(0, 30000)] : []);
+  const vals = [acct].concat(PRODUCT_COLS.map((c) => p[c] == null ? null : p[c]), [importId == null ? null : importId, ts, ts, by || null], hasRaw ? [String(p.raw).length <= 30000 ? String(p.raw) : null] : []); // 長すぎる元の行は切らずに残さない（切ると JSON が壊れ、更新の取り込みが json_patch で止まっていた）
   // merge … SalonPro（商品マスタの親）からの上書き。届いた値が空の項目は今の値を残す（相手の CSV に無い・空の欄で、
   //   こちらで入れた内容量・説明・メーカーなどを消さない）。価格は税区分・税率・税抜・税込を組で、内容量は単位と組で扱う
   const keep = (c) => c + '=CASE WHEN excluded.' + c + " IS NULL OR excluded." + c + "='' THEN " + c + ' ELSE excluded.' + c + ' END';

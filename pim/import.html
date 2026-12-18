@@ -1324,8 +1324,15 @@
     // 価格の欄を触っていなければ、登録済みの 価格・税抜・税込 をそのまま送る（計算し直して端数が変わったり、税込だけの商品の値が消えたりしないように）
     if (priceSig() === ED.priceSig) { body.price = p.price; body.tax_included = p.tax_included; body.tax_rate = p.tax_rate; body.price_ex = p.price_ex; body.price_in = p.price_in; }
     delete body.images;
-    var mine = o;
-    api('products', { method: 'PUT', body: body }).then(function (r) {
+    var mine = o, retried = false;
+    // 商品の中身（写真以外）が開いたときのままか。写真を足す・消す・並べ替えるだけでも更新日時は進むので、それだけなら入力を捨てずに保存し直す
+    var CONTENT = ['name', 'price', 'tax_included', 'tax_rate', 'price_ex', 'price_in', 'retail_price', 'cost_price', 'amount', 'unit', 'maker', 'brand', 'category', 'description', 'sku', 'jan_valid'];
+    function sameContent(a, b) { return CONTENT.every(function (k) { var x = a[k], y = b[k]; return String(x == null ? '' : x) === String(y == null ? '' : y); }); }
+    function send() { return api('products', { method: 'PUT', body: body }).then(function (r) {
+      if (!r.ok && r.reason === 'conflict' && r.product && !retried && sameContent(p, r.product)) { retried = true; body.expected_updated_at = r.product.updated_at; return send(); }
+      return r;
+    }); }
+    send().then(function (r) {
       if (ED.opts !== mine) { if (r.ok) { toast('保存しました'); if (mine.done) mine.done(r.product); } else toast(r.message || '保存できませんでした', true); return; } // 返事が来る前に閉じた・別の商品を開いた（画面は触らず、一覧だけ新しくする）
       $('edSave').disabled = false;
       if (!r.ok) {
