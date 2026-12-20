@@ -6,6 +6,7 @@
  */
 (function (root) {
   'use strict';
+  var LAST_ACCT_LS = 'seam_pim_last_acct', PER_ACCOUNT_LS = ['seam_pim_recent', 'seam_pim_qmaker', 'seam_pim_qlast', 'seam_pim_list_state', 'seam_pim_today'];
   var TOKEN_LS = 'seam_pim_token', ACCT_LS = 'seam_pim_account', USER_LS = 'seam_pim_user', ADMIN_LS = 'seam_pim_admin_key', STAFF_LS = 'seam_pim_staff';
   function lsGet(k) { try { return localStorage.getItem(k) || sessionStorage.getItem(k) || ''; } catch (e) { return ''; } }
   function lsSet(k, v, remember) { try { if (remember === false) sessionStorage.setItem(k, v); else localStorage.setItem(k, v); } catch (e) { /* private mode */ } }
@@ -17,7 +18,15 @@
   var Auth = {
     get: function () { return lsGet(TOKEN_LS); },                       // トークン
     account: function () { try { return JSON.parse(lsGet(ACCT_LS) || 'null'); } catch (e) { return null; } },
-    set: function (token, account, remember) { lsSet(TOKEN_LS, token, remember); lsSet(ACCT_LS, JSON.stringify(account || null), remember); },
+    // 前と別のアカウントで入ったら、そのアカウントの「最近」「撮影キューの条件」「一覧の条件」などを消す（共用の端末で、前のディーラーの商品名・写真が出ていた）。戻り値: 入れ替わったか
+    set: function (token, account, remember) {
+      var prev = lsGet(LAST_ACCT_LS), now = account && account.id != null ? String(account.id) : '';
+      var switched = !!(prev && now && prev !== now);
+      if (switched) PER_ACCOUNT_LS.forEach(lsDel);
+      lsSet(TOKEN_LS, token, remember); lsSet(ACCT_LS, JSON.stringify(account || null), remember);
+      if (now) { try { localStorage.setItem(LAST_ACCT_LS, now); } catch (e) { /* */ } }
+      return switched;
+    },
     clear: function () { lsDel(TOKEN_LS); lsDel(ACCT_LS); lsDel(STAFF_LS); },
     user: function () { return lsGet(USER_LS).slice(0, 40); },           // 担当者名
     setUser: function (n) { lsSet(USER_LS, String(n || '').trim().slice(0, 40)); },
@@ -45,7 +54,7 @@
             return j;
           });
         })
-        .then(function (j) { if (j.ok) Auth.set(j.token, j.account, remember); return j; });
+        .then(function (j) { if (j.ok) j.switched = Auth.set(j.token, j.account, remember); return j; });
     },
     // パスワード変更（成功すると新しいトークンに差し替わる。他の端末は再ログインが必要）
     changePassword: function (current, password) {
@@ -55,6 +64,8 @@
       });
     },
   };
+  // 前から入っている端末: 今のアカウントを「前のアカウント」として覚える（次に別のアカウントで入ったときに見分けられるように）
+  try { if (!localStorage.getItem(LAST_ACCT_LS)) { var a0 = Auth.account(); if (a0 && a0.id != null) localStorage.setItem(LAST_ACCT_LS, String(a0.id)); } } catch (e) { /* */ }
 
   // API 呼び出し（401 なら {auth:true, ...} を投げる）
   //   opts.admin=true のときは ADMIN_KEY（pim/admin.html 用）。opts.asAccount で管理者が特定ディーラーとして操作

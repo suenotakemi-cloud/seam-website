@@ -58,6 +58,18 @@ export async function onRequestPost(context) {
       .map((r) => ({ kind: String(r.kind || ''), src: clean(r.src), dst: clean(r.dst) }))
       .filter((r) => KINDS.indexOf(r.kind) >= 0 && r.src && r.dst && r.src !== r.dst);
     if (!rows.length) return json({ ok: false, reason: 'no_rows', message: '種類（メーカー/ブランド/カテゴリ）・届く表記・揃える表記 を入れてください（同じ表記どうしは登録できません）' }, 400);
+    // 輪になる登録（A→B があるのに B→A を足す など）は受け付けない
+    const cur = await env.DB.prepare('SELECT kind, src, dst FROM pim_dict WHERE account_id=?').bind(acct).all();
+    const m = {}; KINDS.forEach((k) => { m[k] = {}; });
+    (cur.results || []).forEach((r) => { if (m[r.kind]) m[r.kind][r.src] = r.dst; });
+    rows.forEach((r) => { m[r.kind][r.src] = r.dst; });
+    for (const r of rows) {
+      let v = r.dst; const seen = new Set([r.src]);
+      for (let i = 0; i < 50 && Object.prototype.hasOwnProperty.call(m[r.kind], v); i++) {
+        if (seen.has(v)) return json({ ok: false, reason: 'loop', message: '「' + r.src + '」→「' + r.dst + '」を入れると、表記の置きかえが輪になります（' + Array.from(seen).concat([v]).join(' → ') + '）。どちらかの登録を消してください' }, 400);
+        seen.add(v); v = m[r.kind][v];
+      }
+    }
     for (let i = 0; i < rows.length; i += 50) await env.DB.batch(rows.slice(i, i + 50).map((r) => upsert(r.kind, r.src, r.dst)));
     return json({ ok: true, saved: rows.length });
   }

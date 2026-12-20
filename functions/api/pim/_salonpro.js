@@ -139,17 +139,18 @@ function isSuccess(res) {
 // SalonPro の写真が since 以降に作られたものか（mode=replace は毎回作り直すので、今回の送信で入ったなら全部新しい）
 //   createdAt が返ってこないときは判定できないので true（枚数だけで見る）
 const CLOCK_SKEW_MS = 2 * 60 * 1000; // 相手の時計とのずれの余裕（広すぎると、直前に送った古い写真を今回の分と取り違える）
-function freshEnough(imgs, sinceMs) {
-  if (!sinceMs) return true;
+//   strict … 日時が分からないときは「確かめられない」（送った記録が無い商品の確かめ直し。前から SalonPro にあった写真を今回の分と取り違えない）
+function freshEnough(imgs, sinceMs, strict) {
+  if (!sinceMs) return !strict;
   const ts = imgs.map((im) => Date.parse(im && (im.createdAt || im.created_at) || '')).filter((t) => !isNaN(t));
-  if (!ts.length) return true;
+  if (!ts.length) return !strict;
   return ts.length === imgs.length && ts.every((t) => t >= sinceMs - CLOCK_SKEW_MS);
 }
 
 // SalonPro に、その JAN の写真が want 枚以上、since 以降に入っているか（入っていれば「送れた」とみなす）
 //   since を渡さないと枚数だけで見る。前回送った古い写真が同じ枚数残っていて誤判定しないよう、送信直後の確認では必ず渡す
 //   knownEcJan … SalonPro 側の JAN の形が分かっていれば先に試す。only=true ならその形だけ聞く（送った直後の確認）
-export async function verifyOne(account, jan, want, sinceMs, knownEcJan, only) {
+export async function verifyOne(account, jan, want, sinceMs, knownEcJan, only, strict) {
   let res, code, ecJan = jan;
   const cands = only && knownEcJan ? [knownEcJan] : ecJanCandidates(jan, knownEcJan);
   for (let i = 0; i < cands.length; i++) {
@@ -164,7 +165,7 @@ export async function verifyOne(account, jan, want, sinceMs, knownEcJan, only) {
   if (!(res.status >= 200 && res.status < 300) || !imgs) return { ok: false, reason: 'http_' + res.status };
   // mode=replace は送った枚数ちょうどになる。多くても少なくても「今回の分」ではない（前回の写真が残っている・途中で切れた）
   const enough = imgs.length > 0 && imgs.length === (want || 1);
-  const fresh = freshEnough(imgs, sinceMs);
+  const fresh = freshEnough(imgs, sinceMs, strict);
   return { ok: enough && fresh, count: imgs.length, stale: enough && !fresh, ec_jan: ecJan };
 }
 
@@ -271,8 +272,10 @@ export async function reconcile(env, account, jans, opts) {
     const cnt = await env.DB.prepare('SELECT image_count, COALESCE(images_at, updated_at) AS img_at, updated_at, ec_push_at, ec_push_status, ec_jan FROM pim_products WHERE account_id=? AND jan=?').bind(acct, jan).first();
     if (!cnt) continue;
     // 最後に送ろうとした時刻より後に作られた写真だけを「今回届いたもの」とみなす（それより古いのは前回の残り）
-    const since = cnt.ec_push_at ? Date.parse(cnt.ec_push_at) - 90 * 1000 : 0;
-    const v = await verifyOne(account, jan, cnt.image_count || 1, since, cnt.ec_jan);
+    //   送った記録が無いとき（SalonPro の一時的な不調 5xx・429 で送れず、送信待ちに残したもの）は、こちらの写真が変わった時刻より後に作られた写真だけを数える。
+    //   見ないと、前から SalonPro にあった同じ枚数の写真で「送れた」にしてしまい、こちらの写真がいつまでも送られなかった
+    const since = cnt.ec_push_at ? Date.parse(cnt.ec_push_at) - 90 * 1000 : (Date.parse(cnt.img_at || '') || 0);
+    const v = await verifyOne(account, jan, cnt.image_count || 1, since, cnt.ec_jan, false, !cnt.ec_push_at);
     out.checked++;
     if (v.ec_jan) await saveEcJan(env, acct, jan, v.ec_jan, cnt.ec_jan);
     if (v.reason === 'unauthorized' || v.reason === 'network') { out.stopped = true; await recordStatus(env, account, false, v.message || 'SalonPro につながりませんでした'); break; }

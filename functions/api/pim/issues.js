@@ -48,6 +48,8 @@ export async function onRequestPost(context) {
   if (!(lock.meta && lock.meta.changes)) return json({ ok: false, reason: 'already_resolved', message: '他の人が先に処理しました' }, 409);
 
   let saved = null;
+  const reopen = () => env.DB.prepare('UPDATE pim_issues SET status=\'open\', resolution=NULL, resolved_at=NULL, resolved_by=NULL WHERE id=?').bind(id).run();
+  try {
   if (resolution === 'keep_incoming' || resolution === 'keep_index') {
     let cand = null;
     if (Array.isArray(is.incoming)) cand = is.incoming[resolution === 'keep_index' ? (parseInt(b.index, 10) || 0) : 0] || null;
@@ -66,9 +68,20 @@ export async function onRequestPost(context) {
       await env.DB.prepare('UPDATE pim_issues SET status=\'open\', resolution=NULL, resolved_at=NULL, resolved_by=NULL, existing=? WHERE id=?').bind(nowRow ? snapJson(nowRow) : null, id).run();
       return json({ ok: false, reason: 'changed', message: '登録済みの商品が' + (nowRow && nowRow.updated_by ? nowRow.updated_by + ' さんによって' : '') + 'この注意のあとに' + (nowRow ? '直されています' : '消されています') + '。今の内容に入れ替えたので、見比べてからもう一度選んでください', issue: parse(Object.assign({}, row, { existing: nowRow ? JSON.stringify(nowRow) : null })) }, 409);
     }
-    await upsertStmt(env, acct, p, row.import_id, ts, by, cand && cand._mode === 'merge' ? 'merge' : 'upsert').run(); // SalonPro からの分は、空の欄で今の値を消さない
+    // 見比べた時点のままのときだけ書く（見比べてから書くまでの間に入ったスマホ・PC の修正を、黙って上書きしない）
+    const w = await upsertStmt(env, acct, p, row.import_id, ts, by, cand && cand._mode === 'merge' ? 'merge' : 'upsert', nowRow ? nowRow.updated_at : null).run(); // SalonPro からの分は、空の欄で今の値を消さない
+    if (!(w.meta && w.meta.changes)) {
+      const again = await env.DB.prepare('SELECT * FROM pim_products WHERE account_id=? AND jan=?').bind(acct, p.jan).first();
+      await env.DB.prepare('UPDATE pim_issues SET status=\'open\', resolution=NULL, resolved_at=NULL, resolved_by=NULL, existing=? WHERE id=?').bind(again ? snapJson(again) : null, id).run();
+      return json({ ok: false, reason: 'changed', message: '登録済みの商品が' + (again && again.updated_by ? again.updated_by + ' さんによって' : '') + 'たった今直されました。今の内容に入れ替えたので、見比べてからもう一度選んでください', issue: parse(Object.assign({}, row, { existing: again ? JSON.stringify(again) : null })) }, 409);
+    }
     saved = p.jan;
     await logChanges(env, acct, [p.jan], 'product', by); notifyWebhook(context, data.account, 'product', [p.jan], by);
+  }
+  } catch (e) {
+    // 途中で止まったら注意を開き直す（「処理済み」のまま商品が変わらず、選んだことが消えていた）
+    if (!saved) { try { await reopen(); } catch (e2) { /* */ } }
+    return json({ ok: false, reason: 'failed', message: '保存の途中で止まりました。もう一度選んでください（' + String((e && e.message) || e).slice(0, 80) + '）' }, 500);
   }
   return json({ ok: true, id, resolution: res, saved });
 }
