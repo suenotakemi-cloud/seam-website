@@ -67,6 +67,8 @@ export async function onRequestPost({ request, env, data }) {
   const text = await r.text();
   if (!r.ok) return json({ ok: false, reason: 'http_' + r.status, status: r.status, message: problem(r.status, text) }, 502);
   const body = text.replace(/^\uFEFF/, '');
+  // ログイン・メンテナンスの画面など HTML が 200 で返ってきたときも止める（取り込みの画面に渡すと、0 件や崩れた行で「終わった」ことになり、差分の起点も進んでいた）
+  if (/^\s*</.test(body) || /text\/html/i.test(r.headers.get('content-type') || '')) return json({ ok: false, reason: 'not_csv', message: 'SalonPro から CSV ではなく Web ページが返ってきました（メンテナンス中か、設定の URL が違う可能性があります）。少し待ってからもう一度押すか、設定の URL を確かめてください' }, 502);
   if (/^\s*[{[]/.test(body)) return json({ ok: false, reason: 'not_csv', message: 'SalonPro から CSV ではない形で返ってきました。杉本さんに API の形を確かめてください' }, 502); // 形が変わった。黙って取り込まない
   return json({ ok: true, csv: body, cursor: nextCursor(r) || null, page_size: PAGE, since: since || null });
 }

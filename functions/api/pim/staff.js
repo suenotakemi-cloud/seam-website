@@ -11,7 +11,9 @@
 import { json, nowIso, hashPassword, verifyPassword, signStaff, verifyStaff, userOf } from './_lib.js';
 
 const MAX_FAIL = 8, LOCK_MIN = 10;
-function pinProblem(pin) { const s = String(pin == null ? '' : pin).trim(); if (!s) return ''; if (!/^[0-9]{4,6}$/.test(s)) return 'PIN は 4〜6 桁の数字にしてください'; return ''; }
+// 全角の数字（日本語入力のまま打った PIN）も半角として扱う
+function pinText(pin) { return String(pin == null ? '' : pin).replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).trim(); }
+function pinProblem(pin) { const s = pinText(pin); if (!s) return ''; if (!/^[0-9]{4,6}$/.test(s)) return 'PIN は 4〜6 桁の数字にしてください'; return ''; }
 export function publicStaff(r) { return { id: r.id, name: r.name, has_pin: !!r.pin_hash, active: !!r.active, created_at: r.created_at, assign: r.assign || '' }; }
 
 export async function onRequestGet({ env, data }) {
@@ -52,7 +54,7 @@ export async function onRequestPost({ request, env, data }) {
     const prob = pinProblem(b.pin); if (prob) return json({ ok: false, reason: 'bad_pin', message: prob }, 400);
     const dup = await env.DB.prepare('SELECT id, active FROM pim_staff WHERE account_id=? AND name=?').bind(acct, name).first();
     if (dup) return json({ ok: false, reason: 'exists', message: '「' + name + '」は既に登録されています' + (dup.active ? '' : '（停止中。再開してください）') }, 409);
-    const hash = String(b.pin || '').trim() ? await hashPassword(String(b.pin).trim()) : null;
+    const hash = pinText(b.pin) ? await hashPassword(pinText(b.pin)) : null;
     let r;
     try { r = await env.DB.prepare('INSERT INTO pim_staff(account_id, name, pin_hash, active, created_at, updated_at) VALUES(?,?,?,1,?,?)').bind(acct, name, hash, ts, ts).run(); }
     catch (e) { if (/UNIQUE|constraint/i.test(String(e && e.message || e))) return json({ ok: false, reason: 'exists', message: '「' + name + '」は既に登録されています' }, 409); throw e; } // 同時に同じ名前を足したとき
@@ -71,7 +73,7 @@ export async function onRequestPost({ request, env, data }) {
     const key = ('pin:' + acct + ':' + row.id + '@' + ip).slice(0, 120);
     const f = await env.DB.prepare('SELECT count, last_at FROM pim_login_fail WHERE login_id=?').bind(key).first();
     if (f && f.count >= MAX_FAIL && f.last_at && Date.now() - Date.parse(f.last_at) < LOCK_MIN * 60000) return json({ ok: false, reason: 'locked', message: 'PIN の間違いが続いたため ' + LOCK_MIN + ' 分ほど待ってください' }, 429);
-    const okPin = await verifyPassword(String(b.pin || '').trim(), row.pin_hash);
+    const okPin = await verifyPassword(pinText(b.pin), row.pin_hash);
     if (!okPin) {
       await env.DB.prepare('INSERT INTO pim_login_fail(login_id, count, last_at) VALUES(?, 1, ?) ON CONFLICT(login_id) DO UPDATE SET count=count+1, last_at=excluded.last_at').bind(key, ts).run();
       return json({ ok: false, reason: 'bad_pin', message: 'PIN が違います' }, 403); // 401 にするとブラウザ側が「ログイン切れ」と解釈するので 403
@@ -81,7 +83,7 @@ export async function onRequestPost({ request, env, data }) {
   }
   if (action === 'pin') {
     const prob = pinProblem(b.pin); if (prob) return json({ ok: false, reason: 'bad_pin', message: prob }, 400);
-    const hash = String(b.pin || '').trim() ? await hashPassword(String(b.pin).trim()) : null;
+    const hash = pinText(b.pin) ? await hashPassword(pinText(b.pin)) : null;
     await env.DB.prepare('UPDATE pim_staff SET pin_hash=?, updated_at=? WHERE id=?').bind(hash, ts, id).run();
     // PIN を変えると、その人の前の確認は無効になる。自分の PIN を変えた本人には、新しい確認を返してそのまま続けられるようにする
     const self = userOf(request) === row.name;

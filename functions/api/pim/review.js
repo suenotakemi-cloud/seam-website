@@ -22,7 +22,7 @@ export async function onRequestGet({ request, env, data }) {
   const total = await env.DB.prepare('SELECT COUNT(*) AS n' + W).bind(...binds).first();
   const rs = await env.DB.prepare(
     'SELECT i.jan, i.slot, i.width, i.height, i.bytes, i.created_by, i.created_at, i.ver, i.review, i.review_note, i.reviewed_by, i.quality_warn, i.original_name, p.name, p.maker, p.brand, p.sku' + W +
-    ' ORDER BY i.created_at DESC LIMIT ? OFFSET ?'
+    ' ORDER BY i.created_at DESC, i.jan, i.slot LIMIT ? OFFSET ?'
   ).bind(...binds, limit, offset).all();
   const origin = url.origin;
   const images = (rs.results || []).map((r) => Object.assign(r, { url: imageUrl(origin, acct, r.jan, r.slot, r.ver || r.created_at) }));
@@ -52,21 +52,22 @@ export async function onRequestPost({ request, env, data }) {
   //   OK を付けただけの商品は進めない（まとめて OK したときに、同じ写真を EC に送り直させないため）
   const prevRs = await env.DB.prepare("SELECT jan, slot, review FROM pim_images WHERE account_id=? AND review='retake'").bind(acct).all();
   const wasRetake = {}; (prevRs.results || []).forEach((r) => { wasRetake[r.jan + ':' + r.slot] = true; });
-  const flip = new Set();
+  const flip = new Set(), flipOf = []; // 撮り直しの印が実際に変わった商品だけ（写真が変わっていて印を付けなかった行は数えない。数えると EC に変わっていない商品を伝えていた）
   for (const it of items) {
     const jan = cleanJan(it.jan || ''); const slot = parseInt(it.slot, 10);
     if (!jan || !(slot >= 1 && slot <= 5)) continue;
     const review = it.review === 'ok' || it.review === 'retake' ? it.review : null;
-    if (!!wasRetake[jan + ':' + slot] !== (review === 'retake')) flip.add(jan);
+    const flips = !!wasRetake[jan + ':' + slot] !== (review === 'retake');
     const note = String(it.note || '').slice(0, 300);
     // ver（任意）… 画面が見ていた写真の版。その間に消された・並べ替えられた・差し替えられた写真には印を付けない（番号のずれた別の写真に付けない）
     const ver = it.ver ? String(it.ver) : '';
     stmts.push(env.DB.prepare('UPDATE pim_images SET review=?, review_note=?, reviewed_by=?, reviewed_at=? WHERE account_id=? AND jan=? AND slot=?' + (ver ? ' AND COALESCE(ver, created_at)=?' : ''))
       .bind(review, review ? note : null, review ? (by || null) : null, review ? ts : null, acct, jan, slot, ...(ver ? [ver] : [])));
+    flipOf.push(flips ? jan : null);
   }
   if (!stmts.length) return json({ ok: false, reason: 'no_items' }, 400);
   let updated = 0;
-  for (let i = 0; i < stmts.length; i += 50) { const rs = await env.DB.batch(stmts.slice(i, i + 50)); rs.forEach((r) => { updated += (r.meta && r.meta.changes) || 0; }); }
+  for (let i = 0; i < stmts.length; i += 50) { const rs = await env.DB.batch(stmts.slice(i, i + 50)); rs.forEach((r, k) => { const n = (r.meta && r.meta.changes) || 0; updated += n; if (n && flipOf[i + k]) flip.add(flipOf[i + k]); }); }
   const flipped = Array.from(flip);
   if (flipped.length) {
     for (let i = 0; i < flipped.length; i += 90) { const part = flipped.slice(i, i + 90); await env.DB.prepare('UPDATE pim_products SET updated_at=? WHERE account_id=? AND jan IN (' + part.map(() => '?').join(',') + ')').bind(ts, acct, ...part).run(); }

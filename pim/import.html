@@ -709,7 +709,7 @@
     }).catch(function (e) { if (e && e.auth) handleErr(e); else $('staffErr').textContent = (e && e.message) || '通信に失敗しました'; });
   }
   function closeStaff(ok) { $('staffPick').hidden = true; var r = ST.resolve; ST.resolve = null; if (r) r(ok); }
-  $('staffPinOk').addEventListener('click', function () { if (!ST.pending) return; var pin = $('staffPin').value.trim(); if (!pin) { $('staffErr').textContent = 'PIN を入れてください'; return; } verifyStaff(ST.pending, pin); });
+  $('staffPinOk').addEventListener('click', function () { if (!ST.pending) return; var pin = $('staffPin').value.replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).trim(); if (!pin) { $('staffErr').textContent = 'PIN を入れてください'; return; } verifyStaff(ST.pending, pin); });
   $('staffPin').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('staffPinOk').click(); });
   $('staffFreeOk').addEventListener('click', function () { var n = $('staffFreeIn').value.trim(); if (!n) { $('staffErr').textContent = '担当者名を入れてください'; return; } C.Auth.setStaff(n, ''); $('setUser').value = n; closeStaff(true); });
   $('staffCancel').addEventListener('click', function () { if (C.Auth.user()) closeStaff(false); });
@@ -735,7 +735,9 @@
     C.Auth.login(id, pw, $('remember').checked).then(function (j) {
       $('btnLogin').disabled = false;
       if (!j.ok) { $('loginErr').textContent = j.message || 'ログインできません'; return; }
-      C.Auth.setStaff($('userIn').value.trim(), ''); $('keyIn').value = ''; boot();
+      C.Auth.setStaff($('userIn').value.trim(), ''); $('keyIn').value = '';
+      if (j.switched) { location.reload(); return; } // 前と別のアカウント: 前の一覧の条件を持ち越さない
+      boot();
     }).catch(function () { $('btnLogin').disabled = false; $('loginErr').textContent = '通信に失敗しました'; });
   });
   $('keyIn').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('btnLogin').click(); });
@@ -1268,7 +1270,7 @@
     d.addEventListener('drop', function (e) { if (e.dataTransfer.files[0]) readStockFile(e.dataTransfer.files[0]); });
     $('btnStockPick').addEventListener('click', function () { $('stockIn').click(); });
     $('stockIn').addEventListener('change', function () { var f = this.files[0]; this.value = ''; readStockFile(f); });
-    var look = function () { var j = $('stockQ').value.trim(); if (!/\d/.test(j)) { $('stockQBox').innerHTML = '<p class="err">JAN（数字）を入れてください</p>'; return; } var want = j; loadStockInto($('stockQBox'), j, function () { return $('stockQ').value.trim() === want; }); };
+    var look = function () { var raw = $('stockQ').value.trim(), j = raw.replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }); if (!/\d/.test(j)) { $('stockQBox').innerHTML = '<p class="err">JAN（数字）を入れてください</p>'; return; } loadStockInto($('stockQBox'), j, function () { return $('stockQ').value.trim() === raw; }); }; // 全角の数字でも探せるように
     $('btnStockQ').addEventListener('click', look);
     $('stockQ').addEventListener('keydown', function (e) { if (e.key === 'Enter') look(); });
   })();
@@ -1840,12 +1842,14 @@
       if (my !== IMG.seq) return; // その間に別の画像を入れ直した
       var noJan = plan.filter(function (p) { return !p.jan; }).slice(0, 60), chain = Promise.resolve();
       noJan.forEach(function (p) {
-        var base = p.file.name.replace(/\.[^.]+$/, '').replace(/[_\-()（）\[\]]+/g, ' ').replace(/\b\d{1,2}\b\s*$/, '').trim();
+        var nm0 = p.file.name.replace(/\.[^.]+$/, '').replace(/[_\-()（）\[\]]+/g, ' ').trim();
+        var tail = /\b(\d{1,2})\b\s*$/.exec(nm0), tailNo = tail ? parseInt(tail[1], 10) : 0; // 「シャンプーA_3」の 3 … 何枚目か（消す前に読む。読まずに全部 1 枚目にして、上書きのときにメインの写真を置きかえていた）
+        var base = nm0.replace(/\b\d{1,2}\b\s*$/, '').trim();
         if (base.length < 2) return;
         chain = chain.then(function () { if (my !== IMG.seq) return; return api('products?q=' + encodeURIComponent(base.slice(0, 40)) + '&limit=5').then(function (r) {
           if (my !== IMG.seq || !r.ok || !r.products.length) return;
           p.cands = r.products.map(function (x) { return { jan: x.jan, name: x.name }; });
-          p.slot = p.slot || 1; p.guess = true;
+          p.slot = p.slot || (tailNo >= 1 && tailNo <= 5 ? tailNo : 1); p.guess = true;
           // 候補が 1 つだけのときだけ当てる。複数あるときは選んでもらう（検索は「最近直した順」なので、先頭が正しいとは限らない）
           if (r.products.length === 1) { p.jan = r.products[0].jan; p.name = r.products[0].name; p.status = ''; }
           else { p.jan = ''; p.status = '名前から候補が ' + r.products.length + ' 件あります。選んでください'; }

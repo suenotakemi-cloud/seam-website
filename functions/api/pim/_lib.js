@@ -350,6 +350,17 @@ export async function loadDict(env, acct) {
   const rs = await env.DB.prepare('SELECT kind, src, dst FROM pim_dict WHERE account_id=?').bind(acct).all();
   const d = { maker: {}, brand: {}, category: {} };
   for (const r of (rs.results || [])) if (d[r.kind]) d[r.kind][r.src] = r.dst;
+  // A→B と B→C があれば A は C まで進める（取り込み・編集と「今ある商品に当てる」で結果が変わらないように）。
+  //   A→B と B→A のような輪は当てない（当てるたびに行ったり来たりしていた）
+  for (const k of ['maker', 'brand', 'category']) {
+    const m = d[k], out = {};
+    for (const src of Object.keys(m)) {
+      let v = m[src]; const seen = new Set([src]); let loop = false;
+      for (let i = 0; i < 20 && Object.prototype.hasOwnProperty.call(m, v); i++) { if (seen.has(v)) { loop = true; break; } seen.add(v); v = m[v]; }
+      if (!loop && v !== src) out[src] = v;
+    }
+    d[k] = out;
+  }
   d.empty = !Object.keys(d.maker).length && !Object.keys(d.brand).length && !Object.keys(d.category).length;
   return d;
 }
@@ -475,7 +486,8 @@ export async function verifyStaff(env, token, accountId, pinHash) {
 //   mode 'upsert'      … あれば上書き（本人が「上書き」と決めたとき）
 //   mode 'insert_only' … 無いときだけ入れる（新規のつもりのもの。他の人が先に入れていたら何もしない → meta.changes が 0）
 //   p.raw（元CSVの1行を JSON 文字列で）… 取り込みのときだけ渡す。渡さなければ既存の raw は保持（スマホ編集で消えない）
-export function upsertStmt(env, acct, p, importId, ts, by, mode) {
+//   expectAt … 渡したときは、今の行の updated_at がこれと同じときだけ上書きする（null なら、無いときだけ入れる）。見比べたあとに直された内容を上書きしないため
+export function upsertStmt(env, acct, p, importId, ts, by, mode, expectAt) {
   const hasRaw = p.raw != null;
   const cols = ['account_id'].concat(PRODUCT_COLS, ['import_id', 'created_at', 'updated_at', 'updated_by'], hasRaw ? ['raw'] : []);
   const vals = [acct].concat(PRODUCT_COLS.map((c) => p[c] == null ? null : p[c]), [importId == null ? null : importId, ts, ts, by || null], hasRaw ? [String(p.raw).length <= 30000 ? String(p.raw) : null] : []); // 長すぎる元の行は切らずに残さない（切ると JSON が壊れ、更新の取り込みが json_patch で止まっていた）
@@ -493,8 +505,8 @@ export function upsertStmt(env, acct, p, importId, ts, by, mode) {
   const sets = PRODUCT_COLS.filter((c) => c !== 'jan').map(colSet).concat(['updated_at=excluded.updated_at', 'updated_by=excluded.updated_by'], hasRaw ? ['raw=excluded.raw', 'import_id=excluded.import_id'] : []).join(', ');
   return env.DB.prepare(
     'INSERT INTO pim_products(' + cols.join(',') + ') VALUES(' + cols.map(() => '?').join(',') + ') ' +
-    (mode === 'insert_only' ? 'ON CONFLICT(account_id, jan) DO NOTHING' : 'ON CONFLICT(account_id, jan) DO UPDATE SET ' + sets)
-  ).bind(...vals);
+    (mode === 'insert_only' ? 'ON CONFLICT(account_id, jan) DO NOTHING' : 'ON CONFLICT(account_id, jan) DO UPDATE SET ' + sets + (expectAt !== undefined ? ' WHERE pim_products.updated_at IS ?' : ''))
+  ).bind(...vals, ...(mode !== 'insert_only' && expectAt !== undefined ? [expectAt] : []));
 }
 
 // 商品行に画像URLを付ける
