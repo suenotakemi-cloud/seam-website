@@ -261,8 +261,12 @@
     else if (!j.valid && /指数表記|桁数/.test(j.reason)) errors.push(j.reason); // 桁数の違う JAN はサーバーが保存しない（登録できる行に数えると、黙って件数が減っていた） // 下位桁が 0 に化けた JAN（4901280000000 など）で登録しない
     else if (!j.valid) warnings.push(j.reason);
 
-    var rawName = clean(get('name'));
-    var name = normalizeName(rawName);
+    // asIs … 届いた値をそのまま使う（SalonPro の商品マスタ＝親からの連携。商品名の「500mL→500ml」「5G→5g」の揃え・商品名からの内容量の推定・全角→半角をしない。
+    //          商品名の中の「5G」などは商品名の一部で、内容量ではないことがある。B2B 側は単位を SI（mL など）で揃えている）。前後と連続した空白だけ詰める
+    var asIs = !!opts.asIs;
+    var keep = function (v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); };
+    var rawName = asIs ? keep(get('name')) : clean(get('name'));
+    var name = asIs ? rawName : normalizeName(rawName);
     if (!name) errors.push('商品名が空です');
     else if (name !== rawName) warnings.push('商品名の表記を揃えました(' + rawName + ' → ' + name + ')');
 
@@ -283,18 +287,30 @@
     var cost = parsePrice(get('cost')).value;
     if (cost === 0) cost = null;
 
-    var am = parseAmount(get('amount'), { bareNumberOk: true });
-    var unit = clean(get('unit'));
-    if (am.amount != null && !am.unit && unit) am.unit = UNIT_MAP[unit.toLowerCase()] || unit;
-    var amountFrom = 'column';
-    if (am.amount == null) { am = guessAmountFromName(name); amountFrom = am.amount != null ? 'name' : ''; }
-    if (am.amount != null && !am.unit) {
+    var am, amountFrom = 'column';
+    if (asIs) {
+      // 内容量の列の数字と、その後ろの書き方（mL・g・枚 など）をそのまま。単位が無ければ単位の列をそのまま。読めなければ空（推定しない）
+      var av = keep(get('amount')), unitCol = keep(get('unit'));
+      var mm = /^([0-9０-９]+(?:[.,．，][0-9０-９]+)?)\s*(.*)$/.exec(av);
+      am = { amount: null, unit: '' };
+      if (mm) {
+        var nt = toHalf(mm[1]).replace(/．/g, '.').replace(/，/g, ','), nv = parseFloat(/^\d{1,3}(,\d{3})+$/.test(nt) ? nt.replace(/,/g, '') : nt.replace(',', '.')); // 「1,000mL」は千、「2,5」は 2.5
+        if (isFinite(nv)) am = { amount: nv, unit: (mm[2] || unitCol).slice(0, 16) };
+      }
+      if (am.amount == null) amountFrom = '';
+    } else {
+      am = parseAmount(get('amount'), { bareNumberOk: true });
+      var unit = clean(get('unit'));
+      if (am.amount != null && !am.unit && unit) am.unit = UNIT_MAP[unit.toLowerCase()] || unit;
+      if (am.amount == null) { am = guessAmountFromName(name); amountFrom = am.amount != null ? 'name' : ''; }
+    }
+    if (am.amount != null && !am.unit && !asIs) {
       var gu = guessUnit(name + ' ' + getAll('category').join(' '));
       if (gu) { am.unit = gu; amountFrom = 'guess'; warnings.push('内容量の単位を商品名から推定しました(' + formatAmount(am.amount, gu) + ')。違っていれば直してください'); }
       else warnings.push('内容量の単位が分かりません(' + formatAmount(am.amount, '') + ')。g か ml か確認してください');
     }
 
-    var cats = getAll('category').map(clean).filter(function (c, i, a) { return c && a.indexOf(c) === i; });
+    var cats = getAll('category').map(asIs ? keep : clean).filter(function (c, i, a) { return c && a.indexOf(c) === i; });
 
     var product = {
       jan: j.jan,
@@ -310,11 +326,11 @@
       amount: am.amount,
       unit: am.unit || '',
       amount_from: amountFrom,
-      maker: clean(get('maker')) || clean(opts.maker || ''),
-      brand: clean(get('brand')),
+      maker: (asIs ? keep(get('maker')) : clean(get('maker'))) || clean(opts.maker || ''),
+      brand: asIs ? keep(get('brand')) : clean(get('brand')),
       category: cats.join(' > '),
-      description: cleanKeepLines(get('description')).slice(0, 4000),
-      sku: clean(get('sku')).slice(0, 64),
+      description: (asIs ? String(get('description') || '').trim() : cleanKeepLines(get('description'))).slice(0, 4000),
+      sku: (asIs ? keep(get('sku')) : clean(get('sku'))).slice(0, 64),
       source: clean(opts.source || ''),
       name_key: nameKey(name),
       // 画像 URL: 複数列でも、1マスに空白・; ・| ・改行区切りで複数入っていても可（, は次が http のときだけ区切り）
