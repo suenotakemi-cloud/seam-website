@@ -44,6 +44,8 @@ export async function onRequestPost(context) {
   if (row.status !== 'open') return json({ ok: false, reason: 'already_resolved', message: 'この注意は' + (row.resolved_by ? row.resolved_by + ' さんが' : '他の人が') + '先に処理しました（' + (row.resolution || '') + '）', issue: is }, 409);
   const res = resolution === 'keep_index' ? 'keep_index:' + (parseInt(b.index, 10) || 0) : resolution;
   if (['keep_incoming', 'keep_index', 'keep_existing', 'dismiss'].indexOf(resolution) < 0) return json({ ok: false, reason: 'bad_resolution' }, 400);
+  // 注意の種類に合う選び方だけ受ける（ファイル内の重複は「この行を採用」、登録済みとの重複は「届いた方で上書き」）
+  if ((resolution === 'keep_index' && row.kind !== 'dup_file') || (resolution === 'keep_incoming' && row.kind !== 'dup_db')) return json({ ok: false, reason: 'bad_resolution', message: 'この注意ではその選び方はできません' }, 400);
   const lock = await env.DB.prepare('UPDATE pim_issues SET status=\'resolved\', resolution=?, resolved_at=?, resolved_by=? WHERE id=? AND status=\'open\'').bind(res, ts, by || null, id).run();
   if (!(lock.meta && lock.meta.changes)) return json({ ok: false, reason: 'already_resolved', message: '他の人が先に処理しました' }, 409);
 
@@ -55,7 +57,7 @@ export async function onRequestPost(context) {
     if (Array.isArray(is.incoming)) cand = is.incoming[resolution === 'keep_index' ? (parseInt(b.index, 10) || 0) : 0] || null;
     else cand = is.incoming;
     const p = cand ? (cand._mode === 'merge' ? sanitizeProduct(cand) : applyDict(await loadDict(env, acct), sanitizeProduct(cand))) : null; // SalonPro（親）からの分は辞書を当てない
-    if (!p || !p.jan || !janShapeOk(p.jan) || !p.name) {
+    if (!p || !p.jan || !janShapeOk(p.jan) || !p.name || (row.jan && p.jan !== row.jan)) {
       await env.DB.prepare('UPDATE pim_issues SET status=\'open\', resolution=NULL, resolved_at=NULL, resolved_by=NULL WHERE id=?').bind(id).run(); // ロックを戻す
       return json({ ok: false, reason: 'bad_candidate', message: 'JANか商品名が不正なため登録できません' }, 400);
     }
@@ -64,6 +66,9 @@ export async function onRequestPost(context) {
     const nowRow = await env.DB.prepare('SELECT * FROM pim_products WHERE account_id=? AND jan=?').bind(acct, p.jan).first();
     let seenAt = is.existing && is.existing.updated_at ? is.existing.updated_at : null;
     if (!seenAt && row.existing) { const m = /"updated_at":"([^"]+)"/.exec(row.existing); if (m) seenAt = m[1]; } // 前の版で途中まで切れて残った写し
+    // ファイル内の重複は登録済みの写しを持たない。注意を作った時刻より後に直されていなければ、そのまま進める
+    //   （以前は、JAN が登録済みだと 1 回目は必ず「直されています」で止まっていた）
+    if (!seenAt && !row.existing && row.kind === 'dup_file' && nowRow && !(row.ts && String(nowRow.updated_at || '') > String(row.ts))) seenAt = nowRow.updated_at;
     if ((nowRow ? nowRow.updated_at : null) !== seenAt) {
       await env.DB.prepare('UPDATE pim_issues SET status=\'open\', resolution=NULL, resolved_at=NULL, resolved_by=NULL, existing=? WHERE id=?').bind(nowRow ? snapJson(nowRow) : null, id).run();
       return json({ ok: false, reason: 'changed', message: '登録済みの商品が' + (nowRow && nowRow.updated_by ? nowRow.updated_by + ' さんによって' : '') + 'この注意のあとに' + (nowRow ? '直されています' : '消されています') + '。今の内容に入れ替えたので、見比べてからもう一度選んでください', issue: parse(Object.assign({}, row, { existing: nowRow ? JSON.stringify(nowRow) : null })) }, 409);

@@ -79,21 +79,24 @@ export async function onRequestPost(context) {
     return json({ ok: true });
   }
   if (action === 'apply') {
+    // SalonPro（商品マスタの親）から来た商品は書き換えない。親の表記をそのまま保つ約束（要望-263）で、
+    //   当てても次の連携で戻り、「直したのに変わる」を繰り返すため
+    const NOT_SP = ' AND IFNULL(source,\'\') NOT LIKE \'SalonPro%\'';
     const dict = await loadDict(env, acct);
     if (dict.empty) return json({ ok: true, changed: 0 });
     let changed = 0; const touched = [];
     // 実際に商品にある値だけを当てる（辞書が大きくても問い合わせの回数が増えないように）。UPDATE … RETURNING で変えた JAN を拾い、50 文ずつまとめて送る
     const work = [];
     for (const k of ['maker', 'brand']) {
-      const vals = await env.DB.prepare('SELECT DISTINCT ' + k + ' AS v FROM pim_products WHERE account_id=? AND ' + k + '<>\'\'').bind(acct).all();
+      const vals = await env.DB.prepare('SELECT DISTINCT ' + k + ' AS v FROM pim_products WHERE account_id=? AND ' + k + '<>\'\'' + NOT_SP).bind(acct).all();
       for (const row of (vals.results || [])) { const to = Object.prototype.hasOwnProperty.call(dict[k], row.v) ? dict[k][row.v] : null; if (typeof to === 'string' && to !== row.v) work.push([k, row.v, to]); }
     }
     if (Object.keys(dict.category).length) {
-      const cats = await env.DB.prepare('SELECT DISTINCT category AS v FROM pim_products WHERE account_id=? AND category<>\'\'').bind(acct).all();
+      const cats = await env.DB.prepare('SELECT DISTINCT category AS v FROM pim_products WHERE account_id=? AND category<>\'\'' + NOT_SP).bind(acct).all();
       for (const row of (cats.results || [])) { const to = applyDict(dict, { category: row.v }).category; if (to !== row.v) work.push(['category', row.v, to]); }
     }
     for (let i = 0; i < work.length; i += 50) {
-      const rs = await env.DB.batch(work.slice(i, i + 50).map(([k, src, to]) => env.DB.prepare('UPDATE pim_products SET ' + k + '=?, updated_at=?, updated_by=? WHERE account_id=? AND ' + k + '=? RETURNING jan').bind(to, ts, by || null, acct, src)));
+      const rs = await env.DB.batch(work.slice(i, i + 50).map(([k, src, to]) => env.DB.prepare('UPDATE pim_products SET ' + k + '=?, updated_at=?, updated_by=? WHERE account_id=? AND ' + k + '=?' + NOT_SP + ' RETURNING jan').bind(to, ts, by || null, acct, src)));
       rs.forEach((r) => { const js = (r.results || []).map((x) => x.jan); changed += js.length; touched.push(...js); });
     }
     await logChanges(env, acct, touched, 'product', by); notifyWebhook(context, data.account, 'product', touched, by);

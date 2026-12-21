@@ -518,7 +518,7 @@
     </div>
     <div class="card">
       <h2>表記の辞書（メーカー・ブランド・カテゴリを揃える）</h2>
-      <p class="muted">メーカーごとに「㈱アリミノ」「アリミノ株式会社」「ARIMINO」とバラバラに届く表記を、決めた 1 つに揃えます。<b>取り込み・スマホ編集の保存時に自動で当たり</b>、「既存の商品に適用」で登録済みの分も揃えられます。複数ディーラーに広げるときの共通カテゴリの土台にもなります。</p>
+      <p class="muted">メーカーごとに「㈱アリミノ」「アリミノ株式会社」「ARIMINO」とバラバラに届く表記を、決めた 1 つに揃えます。<b>取り込み・スマホ編集の保存時に自動で当たり</b>、「既存の商品に適用」で登録済みの分も揃えられます（SalonPro から取り込んだ商品は、SalonPro の表記のまま残します）。複数ディーラーに広げるときの共通カテゴリの土台にもなります。</p>
       <div class="row" style="margin-bottom:8px">
         <select id="dcKind" style="border:1px solid var(--line);border-radius:8px;padding:7px 9px"><option value="maker">メーカー</option><option value="brand">ブランド</option><option value="category">カテゴリ</option></select>
         <input id="dcSrc" list="dcCand" placeholder="届く表記（例: ㈱アリミノ）" style="border:1px solid var(--line);border-radius:8px;padding:7px 9px;min-width:220px"><datalist id="dcCand"></datalist>
@@ -803,6 +803,7 @@
     if (S.committing) { toast('保存中です。終わってから押してください', true); return; }
     var bA = $('btnMstAll'), bD = $('btnMstDiff'); bA.disabled = bD.disabled = true;
     var since = diff ? S.mstLast : '';
+    var my = S.fileSeq = (S.fileSeq || 0) + 1; // 受け取っている間に別のファイルを開いたら、そちらを優先する（受け取った分で上書きしない）
     var head = null, body = [], pages = 0, seen = {};
     $('mstInfo').textContent = 'SalonPro から受け取っています…';
     // 1 ページずつ取りに行く（続きは cursor）。件数は CSV を読んで数える（セルの中の改行で数え違えない）
@@ -846,6 +847,7 @@
       var text = '﻿' + [keep(head)].concat(rows.map(keep)).map(function (row) { return row.map(csvCell).join(','); }).join('\r\n') + '\r\n';
       var d = new Date(), stamp = d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2) + '_' + ('0' + d.getHours()).slice(-2) + ('0' + d.getMinutes()).slice(-2);
       var file = new File([text], 'SalonPro商品マスタ_' + (diff ? '差分_' : '全件_') + stamp + '.csv', { type: 'text/csv' });
+      if (my !== S.fileSeq) { $('mstInfo').textContent = '受け取っている間に別のファイルが開かれたため、SalonPro から受け取った分は開きませんでした。もう一度押してください'; return; }
       readFile(file, null, { rowUpd: rowUpd, delUpd: delUpd, diff: !!diff, since: since });
       $('mstInfo').textContent = 'SalonPro から ' + rows.length + ' 件を受け取りました' + (deleted.length ? '。SalonPro で削除された商品 ' + deleted.length + ' 件は取り込みません（こちらの商品は消していません。要らなければ商品一覧で削除してください: ' + deleted.filter(Boolean).slice(0, 10).join('、') + (deleted.length > 10 ? ' ほか' : '') + '）' : '') + '。下の手順で確かめて保存してください';
     }).catch(function (e) { if (e && (e.auth || e.setup || e.staff)) handleErr(e); else toast((e && e.message) || '受け取れませんでした', true); $('mstInfo').textContent = (e && e.message) || ''; }).then(function () { loadMaster(true); });
@@ -864,6 +866,7 @@
   function readFile(file, inboxId, sync) {
     // 保存中に別のファイルを開くと、保存の終わりの処理（受け取り箱の「取り込み済み」・SalonPro の差分の起点）が新しいファイルの方に効いてしまう
     if (S.committing) { toast('保存中です。終わってから開いてください', true); return false; }
+    S.fileSeq = (S.fileSeq || 0) + 1;
     S.inboxId = inboxId || null;
     S.sync = sync || null; // SalonPro の商品マスタから（登録済みは最初から「届いた方で上書き」・保存できたら次の差分の起点を覚える）
     S.file = file; S.sheets = null; S.decisions = {}; S.fileDecisions = {}; S.dbExisting = {}; S.items = []; S.committed = false; S.lastHeaderRow = null; S.lastMapping = null;
@@ -1365,7 +1368,7 @@
     var box = $('similarBox'); if (!box) { box = document.createElement('div'); box.id = 'similarBox'; $('cardPrev').appendChild(box); }
     if (!S.similar.length) { box.innerHTML = ''; return; }
     box.innerHTML = '<h3 style="font-size:13px;margin:14px 0 6px">商品名がほぼ同じなのに JAN が違うもの <span class="tag warn">' + S.similar.length + '組</span> <span class="muted">— 表記ゆれ（同じ商品の二重登録）か、本当に別の商品かを確認してください。登録は止めません</span></h3>' +
-      '<label class="muted" style="display:block;margin-bottom:6px"><input type="checkbox" id="simIssue" checked> 保存時に「注意」にも残す（後で PC の注意タブで見返せる）</label>' +
+      (S.sync ? '<p class="muted" style="margin:0 0 6px">SalonPro からの連携では「注意」には残しません（SalonPro の値をそのまま使うため）。気になるものは SalonPro 側で直してください</p>' : '<label class="muted" style="display:block;margin-bottom:6px"><input type="checkbox" id="simIssue" checked> 保存時に「注意」にも残す（後で PC の注意タブで見返せる）</label>') +
       S.similar.slice(0, 100).map(function (g) {
         var rows = g.items.map(function (it) { return '<tr><td>' + it.rowNo + '行目</td><td>' + esc(it.product.jan) + '</td><td>' + esc(it.product.name) + '</td><td>' + esc(it.product.maker) + '</td></tr>'; });
         if (g.hits) rows = rows.concat(g.hits.map(function (h) { return '<tr><td><span class="tag">登録済み</span></td><td>' + esc(h.jan) + '</td><td>' + esc(h.name) + '</td><td>' + esc(h.maker) + '</td></tr>'; }));
@@ -1815,6 +1818,14 @@
     if (!(slot >= 1 && slot <= 5)) return { jan: jan, slot: 0 };
     return { jan: jan, slot: slot };
   }
+  // 名前から当てた JAN の何枚目に入れるか。同じ JAN に入る他のファイルと枠が重ならないようにする（重なると、後のファイルが先の写真を上書きしていた）
+  function pickSlot(p, want) {
+    var used = {};
+    (IMG.plan || []).forEach(function (q) { if (q !== p && q.jan && q.jan === p.jan && q.slot && !q.status) used[q.slot] = 1; });
+    if (want >= 1 && want <= 5 && !used[want]) return want;
+    var s = 1; while (used[s]) s++;
+    return s <= 5 ? s : 0;
+  }
   function planImages(files) {
     files = files.filter(function (f) { return /^image\//.test(f.type) || /\.(heic|heif|jpe?g|png|gif|bmp|webp|avif|tiff?)$/i.test(f.name); });
     if (!files.length) { toast('画像ファイルがありません', true); return; }
@@ -1846,12 +1857,13 @@
         var tail = /\b(\d{1,2})\b\s*$/.exec(nm0), tailNo = tail ? parseInt(tail[1], 10) : 0; // 「シャンプーA_3」の 3 … 何枚目か（消す前に読む。読まずに全部 1 枚目にして、上書きのときにメインの写真を置きかえていた）
         var base = nm0.replace(/\b\d{1,2}\b\s*$/, '').trim();
         if (base.length < 2) return;
+        if (tailNo > 5) { p.status = '枚目が6以上'; return; } // 「シャンプーA_6」は 6 枚目（ファイル名に JAN があるときと同じ扱い。1 枚目にしてメインの写真を置きかえない）
         chain = chain.then(function () { if (my !== IMG.seq) return; return api('products?q=' + encodeURIComponent(base.slice(0, 40)) + '&limit=5').then(function (r) {
           if (my !== IMG.seq || !r.ok || !r.products.length) return;
           p.cands = r.products.map(function (x) { return { jan: x.jan, name: x.name }; });
-          p.slot = p.slot || (tailNo >= 1 && tailNo <= 5 ? tailNo : 1); p.guess = true;
+          p.want = tailNo; p.guess = true;
           // 候補が 1 つだけのときだけ当てる。複数あるときは選んでもらう（検索は「最近直した順」なので、先頭が正しいとは限らない）
-          if (r.products.length === 1) { p.jan = r.products[0].jan; p.name = r.products[0].name; p.status = ''; }
+          if (r.products.length === 1) { p.jan = r.products[0].jan; p.name = r.products[0].name; p.slot = pickSlot(p, p.want); p.status = p.slot ? '' : '6枚目以降'; }
           else { p.jan = ''; p.status = '名前から候補が ' + r.products.length + ' 件あります。選んでください'; }
           renderImgPlan();
         }).catch(function () { /* */ }); });
@@ -1865,7 +1877,7 @@
     $('imgCvHint').hidden = !IMG.plan.length;
     $('btnImgRun').disabled = !ok.length || !!IMG.running;
     Array.prototype.forEach.call($('imgPlan').querySelectorAll('[data-cand]'), function (sel) {
-      sel.addEventListener('change', function () { var p = IMG.plan[parseInt(sel.getAttribute('data-cand'), 10)]; var c = (p.cands || []).filter(function (x) { return x.jan === sel.value; })[0]; if (c) { p.jan = c.jan; p.name = c.name; p.status = ''; } else { p.jan = ''; p.status = '登録しない'; } $('btnImgRun').disabled = !!IMG.running || !IMG.plan.some(function (x) { return !x.status; }); });
+      sel.addEventListener('change', function () { var p = IMG.plan[parseInt(sel.getAttribute('data-cand'), 10)]; var c = (p.cands || []).filter(function (x) { return x.jan === sel.value; })[0]; if (c) { p.jan = c.jan; p.name = c.name; p.status = ''; p.slot = 0; p.slot = pickSlot(p, p.want); if (!p.slot) p.status = '6枚目以降'; } else { p.jan = ''; p.status = '登録しない'; } $('btnImgRun').disabled = !!IMG.running || !IMG.plan.some(function (x) { return !x.status; }); });
     });
   }
   function imgOpts() { return { size: 1200, square: $('imgSquare').checked ? 'pad' : false, whiten: $('imgWhiten').value, max: 1600, quality: 0.85 }; }
@@ -2509,7 +2521,7 @@
     api('dict', { method: 'POST', body: { action: 'bulk', rows: rows } }).then(function (r) { if (!r.ok) { toast(r.message || '登録できませんでした', true); return; } toast(r.saved + ' 件を登録しました'); $('dcBulk').value = ''; loadDict(); }).catch(handleErr);
   });
   $('btnDcApply').addEventListener('click', function () {
-    if (!confirm('辞書を登録済みの商品すべてに当てますか？（メーカー・ブランド・カテゴリの表記が置き換わります）')) return;
+    if (!confirm('辞書を登録済みの商品すべてに当てますか？（メーカー・ブランド・カテゴリの表記が置き換わります。SalonPro から取り込んだ商品はそのままです）')) return;
     api('dict', { method: 'POST', body: { action: 'apply' } }).then(function (r) { if (!r.ok) { toast(r.message || '失敗しました', true); return; } toast(r.changed + ' 件の商品を揃えました'); loadDict(); loadMakers(); }).catch(handleErr);
   });
 
