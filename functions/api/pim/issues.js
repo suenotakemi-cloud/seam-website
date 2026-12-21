@@ -54,7 +54,7 @@ export async function onRequestPost(context) {
     let cand = null;
     if (Array.isArray(is.incoming)) cand = is.incoming[resolution === 'keep_index' ? (parseInt(b.index, 10) || 0) : 0] || null;
     else cand = is.incoming;
-    const p = cand ? applyDict(await loadDict(env, acct), sanitizeProduct(cand)) : null;
+    const p = cand ? (cand._mode === 'merge' ? sanitizeProduct(cand) : applyDict(await loadDict(env, acct), sanitizeProduct(cand))) : null; // SalonPro（親）からの分は辞書を当てない
     if (!p || !p.jan || !janShapeOk(p.jan) || !p.name) {
       await env.DB.prepare('UPDATE pim_issues SET status=\'open\', resolution=NULL, resolved_at=NULL, resolved_by=NULL WHERE id=?').bind(id).run(); // ロックを戻す
       return json({ ok: false, reason: 'bad_candidate', message: 'JANか商品名が不正なため登録できません' }, 400);

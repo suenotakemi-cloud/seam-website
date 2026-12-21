@@ -60,7 +60,8 @@ export async function commitProducts(context, account, by, b) {
     const updFields = (Array.isArray(b.fields) ? b.fields : []).filter((f) => ALLOWED_FIELDS.indexOf(f) >= 0);
     if (raw.some((r) => r && r._mode === 'update') && !updFields.length) return { ok: false, status: 400, reason: 'no_fields', message: '更新取り込みでは、上書きする列を1つ以上選んでください' };
     const fillNew = !!b.fill_new;
-    const dict = await loadDict(env, acct);
+    // SalonPro（商品マスタの親）からの連携は、表記の辞書を当てない（届いた値をそのまま。親の内容と食い違い、次の連携でも上書きにならなかった）
+    const dict = b.sync ? null : await loadDict(env, acct);
     const products = raw.map((r) => {
       const p = applyDict(dict, sanitizeProduct(r));
       // 元CSVの1行（見出し→値）。「菊池CSVの形＋画像」で出すために、そのまま保管する

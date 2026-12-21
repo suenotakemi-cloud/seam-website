@@ -180,7 +180,7 @@
         <button class="btn" id="btnMstDiff" disabled title="前回の連携のあとに SalonPro で変わった商品だけ">前回からの差分</button>
         <button class="btn" id="btnMstAll" disabled title="SalonPro の商品マスタをすべて">全件</button>
         <span class="muted" id="mstInfo"></span>
-        <p class="muted" style="flex-basis:100%;margin:6px 0 0">商品マスタの親は SalonPro です。押すと SalonPro の商品マスタを受け取り、下の 2〜5 の手順（いつもの取り込み）に入ります。登録済みの商品は最初から「届いた方で上書き」になっています。中身を確かめてから「保存」を押してください。</p>
+        <p class="muted" style="flex-basis:100%;margin:6px 0 0">商品マスタの親は SalonPro です。押すと SalonPro の商品マスタを受け取り、下の 2〜5 の手順（いつもの取り込み）に入ります。登録済みの商品は最初から「届いた方で上書き」になっています。SalonPro の値は<b>そのまま</b>入れます（「500mL」を「500ml」にする・商品名の「5G」を内容量と読む・表記の辞書で揃える、などの自動の直しはしません）。中身を確かめてから「保存」を押してください。</p>
       </div>
     </div>
 
@@ -1004,7 +1004,7 @@
     if (S.lastHeaderRow !== S.headerRow || JSON.stringify(S.lastMapping || null) !== JSON.stringify(S.mapping || null)) S.fileDecisions = {};
     S.committed = false;
     if (S.mapping.jan == null || (S.mapping.name == null && impType() !== 'fill')) { toast('JAN と 商品名 の列は必須です（「空欄だけ埋める」なら JAN だけでも可）', true); return; }
-    var opts = { taxIncluded: $('optTax').value === '1', taxRate: rateVal(), source: $('optSource').value.trim() || S.file.name, maker: S.sync ? '' : $('optSource').value.trim() }; // SalonPro からの連携では、送り元をメーカーの代わりにしない（空のメーカー欄が「SalonPro」で上書きされていた）
+    var opts = { taxIncluded: $('optTax').value === '1', taxRate: rateVal(), source: $('optSource').value.trim() || S.file.name, maker: S.sync ? '' : $('optSource').value.trim(), asIs: !!S.sync }; // asIs: SalonPro（親）からは届いた値をそのまま（商品名・単位の表記を揃えない・商品名から内容量を推定しない） // SalonPro からの連携では、送り元をメーカーの代わりにしない（空のメーカー欄が「SalonPro」で上書きされていた）
     S.lastHeaderRow = S.headerRow; S.lastMapping = JSON.parse(JSON.stringify(S.mapping)); S.lastType = impType();
     S.items = S.rows.slice(S.headerRow + 1).map(function (r, i) {
       var it = N.normalizeRow(r, S.mapping, opts); it.rowNo = r.line || (S.headerRow + i + 2); // CSV は元のファイルの行番号（空行・改行入りのセルがあってもずれない）
