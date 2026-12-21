@@ -300,9 +300,10 @@ async function seedIfEmpty(env) {
 const numText = (v) => String(v).replace(/[０-９．]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[,，¥￥円\s]/g, '');
 const INT = (v) => { if (v == null || v === '') return null; const n = Math.round(Number(typeof v === 'number' ? v : numText(v))); return isFinite(n) ? n : null; };
 const NUM = (v) => { if (v == null || v === '') return null; const n = Number(typeof v === 'number' ? v : numText(v)); return isFinite(n) ? n : null; };
-const STR = (v, max) => { const s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); return max ? s.slice(0, max) : s; };
+// 空白は半角だけ詰める（全角スペース U+3000 は商品名の一部として残す。SalonPro の値をそのまま保つため）
+const STR = (v, max) => { const s = String(v == null ? '' : v).replace(/[ \t\r\n\f\v]+/g, ' ').replace(/^ +| +$/g, ''); return max ? s.slice(0, max) : s; };
 // 商品説明は改行を残す（行の中の空白だけ詰める。画面・取り込みの cleanKeepLines と同じ考え方）。3 行以上の空行は 1 行に
-const TEXT = (v, max) => { const s = String(v == null ? '' : v).replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/[^\S\n]+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim(); return max ? s.slice(0, max) : s; };
+const TEXT = (v, max) => { const s = String(v == null ? '' : v).replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/[ \t\f\v]+/g, ' ').replace(/^ +| +$/g, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim(); return max ? s.slice(0, max) : s; };
 export function sanitizeProduct(p) {
   const jan = cleanJan(p.jan);
   const taxIncluded = p.tax_included ? 1 : 0;

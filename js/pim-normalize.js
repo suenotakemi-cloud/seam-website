@@ -144,6 +144,8 @@
     var m = s.match(AMOUNT_RE);
     if (m) {
       var num = parseFloat(m[1].replace(/,(?=\d{3}\b)/g, '').replace(',', '.'));
+      // 「.5L」の頭の点は小数点（以前は 5L と読んで 10 倍になっていた）。「Vol.5L」のように前が英数字なら区切りの点
+      if (m.index > 0 && s.charAt(m.index - 1) === '.' && /^\d+$/.test(m[1]) && !(m.index > 1 && /[0-9A-Za-z]/.test(s.charAt(m.index - 2)))) num = parseFloat('0.' + m[1]);
       var u = m[2];
       var key = u.toLowerCase();
       var unit = UNIT_MAP[key] || UNIT_MAP[u] || u;
@@ -264,7 +266,7 @@
     // asIs … 届いた値をそのまま使う（SalonPro の商品マスタ＝親からの連携。商品名の「500mL→500ml」「5G→5g」の揃え・商品名からの内容量の推定・全角→半角をしない。
     //          商品名の中の「5G」などは商品名の一部で、内容量ではないことがある。B2B 側は単位を SI（mL など）で揃えている）。前後と連続した空白だけ詰める
     var asIs = !!opts.asIs;
-    var keep = function (v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); };
+    var keep = function (v) { return String(v == null ? '' : v).replace(/[ \t\r\n\f\v]+/g, ' ').replace(/^ +| +$/g, ''); }; // 全角スペースは値の一部として残す
     var rawName = asIs ? keep(get('name')) : clean(get('name'));
     var name = asIs ? rawName : normalizeName(rawName);
     if (!name) errors.push('商品名が空です');
@@ -297,7 +299,7 @@
         var nt = toHalf(mm[1]).replace(/．/g, '.').replace(/，/g, ','), nv = parseFloat(/^\d{1,3}(,\d{3})+$/.test(nt) ? nt.replace(/,/g, '') : nt.replace(',', '.')); // 「1,000mL」は千、「2,5」は 2.5
         if (isFinite(nv)) am = { amount: nv, unit: (mm[2] || unitCol).slice(0, 16) };
       }
-      if (am.amount == null) amountFrom = '';
+      if (am.amount == null) { amountFrom = ''; if (av) warnings.push('内容量を読めませんでした(' + av + ')。数字から始まる形（500mL など）でないため空にしています。手で直してください'); }
     } else {
       am = parseAmount(get('amount'), { bareNumberOk: true });
       var unit = clean(get('unit'));
