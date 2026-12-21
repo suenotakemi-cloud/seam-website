@@ -56,7 +56,7 @@ export async function onRequestPost(context) {
     let cand = null;
     if (Array.isArray(is.incoming)) cand = is.incoming[resolution === 'keep_index' ? (parseInt(b.index, 10) || 0) : 0] || null;
     else cand = is.incoming;
-    const p = cand ? (cand._mode === 'merge' ? sanitizeProduct(cand) : applyDict(await loadDict(env, acct), sanitizeProduct(cand))) : null; // SalonPro（親）からの分は辞書を当てない
+    const p = cand ? (cand._mode === 'merge' ? sanitizeProduct(cand, { asIs: true }) : applyDict(await loadDict(env, acct), sanitizeProduct(cand))) : null; // SalonPro（親）からの分は辞書を当てない
     if (!p || !p.jan || !janShapeOk(p.jan) || !p.name || (row.jan && p.jan !== row.jan)) {
       await env.DB.prepare('UPDATE pim_issues SET status=\'open\', resolution=NULL, resolved_at=NULL, resolved_by=NULL WHERE id=?').bind(id).run(); // ロックを戻す
       return json({ ok: false, reason: 'bad_candidate', message: 'JANか商品名が不正なため登録できません' }, 400);
@@ -71,7 +71,7 @@ export async function onRequestPost(context) {
     if (!seenAt && !row.existing && row.kind === 'dup_file' && nowRow && !(row.ts && String(nowRow.updated_at || '') > String(row.ts))) seenAt = nowRow.updated_at;
     if ((nowRow ? nowRow.updated_at : null) !== seenAt) {
       await env.DB.prepare('UPDATE pim_issues SET status=\'open\', resolution=NULL, resolved_at=NULL, resolved_by=NULL, existing=? WHERE id=?').bind(nowRow ? snapJson(nowRow) : null, id).run();
-      return json({ ok: false, reason: 'changed', message: '登録済みの商品が' + (nowRow && nowRow.updated_by ? nowRow.updated_by + ' さんによって' : '') + 'この注意のあとに' + (nowRow ? '直されています' : '消されています') + '。今の内容に入れ替えたので、見比べてからもう一度選んでください', issue: parse(Object.assign({}, row, { existing: nowRow ? JSON.stringify(nowRow) : null })) }, 409);
+      return json({ ok: false, reason: 'changed', message: '登録済みの商品が' + (nowRow && nowRow.updated_by ? nowRow.updated_by + ' さんによって' : '') + 'この注意のあとに' + (nowRow ? '直されています' : '消されています') + (row.kind === 'dup_file' ? '。商品一覧で今の内容を確かめてから、もう一度選んでください' : '。今の内容に入れ替えたので、見比べてからもう一度選んでください'), issue: parse(Object.assign({}, row, { existing: nowRow ? JSON.stringify(nowRow) : null })) }, 409);
     }
     // 見比べた時点のままのときだけ書く（見比べてから書くまでの間に入ったスマホ・PC の修正を、黙って上書きしない）
     const w = await upsertStmt(env, acct, p, row.import_id, ts, by, cand && cand._mode === 'merge' ? 'merge' : 'upsert', nowRow ? nowRow.updated_at : null).run(); // SalonPro からの分は、空の欄で今の値を消さない

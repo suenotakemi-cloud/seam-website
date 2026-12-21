@@ -266,7 +266,7 @@
     // asIs … 届いた値をそのまま使う（SalonPro の商品マスタ＝親からの連携。商品名の「500mL→500ml」「5G→5g」の揃え・商品名からの内容量の推定・全角→半角をしない。
     //          商品名の中の「5G」などは商品名の一部で、内容量ではないことがある。B2B 側は単位を SI（mL など）で揃えている）。前後と連続した空白だけ詰める
     var asIs = !!opts.asIs;
-    var keep = function (v) { return String(v == null ? '' : v).replace(/[ \t\r\n\f\v]+/g, ' ').replace(/^ +| +$/g, ''); }; // 全角スペースは値の一部として残す
+    var keep = function (v) { return String(v == null ? '' : v).replace(/[ \t\r\n\f\v]+/g, ' ').replace(/^\s+|\s+$/g, ''); }; // 間の全角スペースは値の一部として残す（前後の空白は外す。サーバと同じ）
     var rawName = asIs ? keep(get('name')) : clean(get('name'));
     var name = asIs ? rawName : normalizeName(rawName);
     if (!name) errors.push('商品名が空です');
@@ -299,7 +299,7 @@
         var nt = toHalf(mm[1]).replace(/．/g, '.').replace(/，/g, ','), nv = parseFloat(/^\d{1,3}(,\d{3})+$/.test(nt) ? nt.replace(/,/g, '') : nt.replace(',', '.')); // 「1,000mL」は千、「2,5」は 2.5
         if (isFinite(nv)) am = { amount: nv, unit: (mm[2] || unitCol).slice(0, 16) };
       }
-      if (am.amount == null) { amountFrom = ''; if (av) warnings.push('内容量を読めませんでした(' + av + ')。数字から始まる形（500mL など）でないため空にしています。手で直してください'); }
+      if (am.amount == null) { amountFrom = ''; if (av && !/^[-‐－―ー－—…・\/／]+$/.test(av)) warnings.push('内容量を読めませんでした(' + av + ')。数字から始まる形（500mL など）でないため、登録済みの商品は今の内容量のまま、新しい商品は空になります。手で直してください'); }
     } else {
       am = parseAmount(get('amount'), { bareNumberOk: true });
       var unit = clean(get('unit'));

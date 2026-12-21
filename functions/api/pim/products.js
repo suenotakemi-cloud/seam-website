@@ -58,11 +58,14 @@ export async function onRequestPut(context) {
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== 'object') return json({ ok: false, reason: 'bad_json' }, 400);
   if (body.jan === 'auto') { body.jan = await allocInternalJan(env, acct); body.insert_only = 1; body.source = body.source || '仮コード'; } // JAN の無い商品
-  const raw = sanitizeProduct(body);
-  if (!raw.jan || !janShapeOk(raw.jan)) return json({ ok: false, reason: 'bad_jan', message: 'JANは13桁または8桁の数字で入力してください' }, 400);
+  const jan0 = cleanJan(body.jan);
+  if (!jan0 || !janShapeOk(jan0)) return json({ ok: false, reason: 'bad_jan', message: 'JANは13桁または8桁の数字で入力してください' }, 400);
   // 表記の辞書（メーカー・ブランド・カテゴリ）は、この保存で変えた欄にだけ当てる。
   //   変えていない欄まで当てると、SalonPro から届いた表記が、商品名だけ直したつもりの保存で書き換わっていた
-  const before = await env.DB.prepare('SELECT maker, brand, category FROM pim_products WHERE account_id=? AND jan=?').bind(acct, raw.jan).first();
+  const before = await env.DB.prepare('SELECT maker, brand, category, source FROM pim_products WHERE account_id=? AND jan=?').bind(acct, jan0).first();
+  // SalonPro から来た商品は、全角スペースも届いたまま保つ（編集で半角に変わらないように）
+  const raw = sanitizeProduct(body, { asIs: !!(before && String(before.source || '').slice(0, 8) === 'SalonPro') });
+  if (!raw.source && before && before.source) raw.source = before.source; // 送り元を送らない呼び出しで、送り元（SalonPro の印）を消さない
   const p = applyDict(await loadDict(env, acct), Object.assign({}, raw));
   if (before) for (const k of ['maker', 'brand', 'category']) { if ((before[k] || '') === (raw[k] || '')) p[k] = raw[k]; }
   if (!p.name) return json({ ok: false, reason: 'no_name', message: '商品名は必須です' }, 400);

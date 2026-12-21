@@ -81,7 +81,7 @@ export async function onRequestPost(context) {
   if (action === 'apply') {
     // SalonPro（商品マスタの親）から来た商品は書き換えない。親の表記をそのまま保つ約束（要望-263）で、
     //   当てても次の連携で戻り、「直したのに変わる」を繰り返すため
-    const NOT_SP = ' AND IFNULL(source,\'\') NOT LIKE \'SalonPro%\'';
+    const NOT_SP = ' AND substr(IFNULL(source,\'\'),1,8)<>\'SalonPro\''; // 大文字・小文字を区別する（LIKE は区別せず「salonpro…」のファイル名まで外していた）
     const dict = await loadDict(env, acct);
     if (dict.empty) return json({ ok: true, changed: 0 });
     let changed = 0; const touched = [];

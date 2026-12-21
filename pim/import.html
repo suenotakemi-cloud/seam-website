@@ -834,6 +834,8 @@
       var rows = body.filter(function (row) {
         var u = String(row[tail['更新日時']] || '').trim();
         if (String(row[tail['状態']] || '').trim().indexOf('削除') === 0) { deleted.push(janCol != null ? N.normalizeJan(String(row[janCol] || '')).jan || String(row[janCol] || '') : ''); delUpd.push(u); return false; } // SalonPro で削除した商品は入れない（こちらでは消さない）
+        // 商品ID・状態・更新日時のほかが空の行は、取り込みの表で消える（読み込みで空行として外れる）。ここでも外して、行と更新日時の並びをずらさない
+        if (!row.some(function (c, i) { return drop.indexOf(i) < 0 && String(c == null ? '' : c).trim() !== ''; })) return false;
         rowUpd.push(u); // 取り込みの表の i 行目 ↔ rowUpd[i]（空行は先に外してあるので並びが合う）
         return true;
       });
@@ -848,7 +850,7 @@
       var d = new Date(), stamp = d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2) + '_' + ('0' + d.getHours()).slice(-2) + ('0' + d.getMinutes()).slice(-2);
       var file = new File([text], 'SalonPro商品マスタ_' + (diff ? '差分_' : '全件_') + stamp + '.csv', { type: 'text/csv' });
       if (my !== S.fileSeq) { $('mstInfo').textContent = '受け取っている間に別のファイルが開かれたため、SalonPro から受け取った分は開きませんでした。もう一度押してください'; return; }
-      readFile(file, null, { rowUpd: rowUpd, delUpd: delUpd, diff: !!diff, since: since });
+      if (readFile(file, null, { rowUpd: rowUpd, delUpd: delUpd, diff: !!diff, since: since }) === false) { $('mstInfo').textContent = '保存中だったため、受け取った分を開けませんでした。保存が終わってからもう一度押してください'; return; }
       $('mstInfo').textContent = 'SalonPro から ' + rows.length + ' 件を受け取りました' + (deleted.length ? '。SalonPro で削除された商品 ' + deleted.length + ' 件は取り込みません（こちらの商品は消していません。要らなければ商品一覧で削除してください: ' + deleted.filter(Boolean).slice(0, 10).join('、') + (deleted.length > 10 ? ' ほか' : '') + '）' : '') + '。下の手順で確かめて保存してください';
     }).catch(function (e) { if (e && (e.auth || e.setup || e.staff)) handleErr(e); else toast((e && e.message) || '受け取れませんでした', true); $('mstInfo').textContent = (e && e.message) || ''; }).then(function () { loadMaster(true); });
   }
@@ -871,11 +873,12 @@
     S.sync = sync || null; // SalonPro の商品マスタから（登録済みは最初から「届いた方で上書き」・保存できたら次の差分の起点を覚える）
     S.file = file; S.sheets = null; S.decisions = {}; S.fileDecisions = {}; S.dbExisting = {}; S.items = []; S.committed = false; S.lastHeaderRow = null; S.lastMapping = null;
     S.checkSeq = (S.checkSeq || 0) + 1; S.checking = false; S.checkedJans = null; S.fileDups = {}; S.similar = []; // 前のファイルの照合の返事は捨てる
-    $('optSource').value = S.sync ? 'SalonPro' : ''; $('commitState').textContent = ''; $('commitLog').hidden = true; $('commitProg').hidden = true;
+    $('optSource').value = S.sync ? 'SalonPro' : ''; $('optSource').readOnly = !!S.sync; // 連携の送り元は SalonPro のまま（変えると SalonPro の商品の印が外れる） $('commitState').textContent = ''; $('commitLog').hidden = true; $('commitProg').hidden = true;
     ['cardMap', 'cardPrev', 'cardDup', 'cardCommit'].forEach(function (id) { $(id).hidden = true; });
-    var name = file.name.toLowerCase();
+    var name = file.name.toLowerCase(), seq = S.fileSeq;
     var reader = new FileReader();
     reader.onload = function () {
+      if (seq !== S.fileSeq) return; // 読んでいる間に別のファイル（SalonPro の受け取り・受信箱）が開かれた。後から開いた方を優先する
       var buf = reader.result;
       try {
         if (/\.(xlsx|xlsm|xls)$/.test(name)) {
@@ -935,7 +938,7 @@
       var o = t.options || {};
       if (o.taxIncluded != null) $('optTax').value = o.taxIncluded ? '1' : '0';
       if (o.taxRate != null) $('optRate').value = o.taxRate;
-      if (t.source && !$('optSource').value) $('optSource').value = t.source;
+      if (t.source && !$('optSource').value && (S.sync || String(t.source).slice(0, 8) !== 'SalonPro')) $('optSource').value = t.source; // SalonPro からの連携の設定を、ふつうのファイルに使わない（空のメーカーが「SalonPro」で埋まっていた）
       var r = document.querySelector('input[name=impType][value="' + (!S.sync && (t.kind === 'update' || t.kind === 'fill') ? t.kind : 'normal') + '"]'); if (r) { r.checked = true; syncTypeUi(); } // SalonPro からの連携はいつも通常の取り込み（記憶が「更新取り込み」でも、一部の列だけにしない）
       if (S.sync) $('optSource').value = 'SalonPro'; // 記憶の送り元より、連携の送り元
       if (Array.isArray(o.fields) && o.fields.length) Array.prototype.forEach.call($('updFields').querySelectorAll('input'), function (c) { c.checked = o.fields.indexOf(c.getAttribute('data-f')) >= 0; });
@@ -1853,9 +1856,10 @@
       if (my !== IMG.seq) return; // その間に別の画像を入れ直した
       var noJan = plan.filter(function (p) { return !p.jan; }).slice(0, 60), chain = Promise.resolve();
       noJan.forEach(function (p) {
-        var nm0 = p.file.name.replace(/\.[^.]+$/, '').replace(/[_\-()（）\[\]]+/g, ' ').trim();
-        var tail = /\b(\d{1,2})\b\s*$/.exec(nm0), tailNo = tail ? parseInt(tail[1], 10) : 0; // 「シャンプーA_3」の 3 … 何枚目か（消す前に読む。読まずに全部 1 枚目にして、上書きのときにメインの写真を置きかえていた）
-        var base = nm0.replace(/\b\d{1,2}\b\s*$/, '').trim();
+        var stem = p.file.name.replace(/\.[^.]+$/, '');
+        // 「シャンプーA_3」「シャンプーA-3」の 3 … 何枚目か（_ か - でつないだ末尾の番号だけ。「イルミナカラー オーシャン 10」の 10 は色番号なので商品名の一部として探す）
+        var tail = /[_\-]\s*\(?\s*(\d{1,2})\s*\)?\s*$/.exec(stem), tailNo = tail ? parseInt(tail[1], 10) : 0;
+        var base = (tail ? stem.slice(0, tail.index) : stem).replace(/[_\-()（）\[\]]+/g, ' ').trim();
         if (base.length < 2) return;
         if (tailNo > 5) { p.status = '枚目が6以上'; return; } // 「シャンプーA_6」は 6 枚目（ファイル名に JAN があるときと同じ扱い。1 枚目にしてメインの写真を置きかえない）
         chain = chain.then(function () { if (my !== IMG.seq) return; return api('products?q=' + encodeURIComponent(base.slice(0, 40)) + '&limit=5').then(function (r) {
@@ -1877,7 +1881,7 @@
     $('imgCvHint').hidden = !IMG.plan.length;
     $('btnImgRun').disabled = !ok.length || !!IMG.running;
     Array.prototype.forEach.call($('imgPlan').querySelectorAll('[data-cand]'), function (sel) {
-      sel.addEventListener('change', function () { var p = IMG.plan[parseInt(sel.getAttribute('data-cand'), 10)]; var c = (p.cands || []).filter(function (x) { return x.jan === sel.value; })[0]; if (c) { p.jan = c.jan; p.name = c.name; p.status = ''; p.slot = 0; p.slot = pickSlot(p, p.want); if (!p.slot) p.status = '6枚目以降'; } else { p.jan = ''; p.status = '登録しない'; } $('btnImgRun').disabled = !!IMG.running || !IMG.plan.some(function (x) { return !x.status; }); });
+      sel.addEventListener('change', function () { var p = IMG.plan[parseInt(sel.getAttribute('data-cand'), 10)]; var c = (p.cands || []).filter(function (x) { return x.jan === sel.value; })[0]; if (c) { p.jan = c.jan; p.name = c.name; p.status = ''; p.slot = 0; p.slot = pickSlot(p, p.want); if (!p.slot) p.status = '6枚目以降'; } else { p.jan = ''; p.slot = 0; p.status = '登録しない'; } renderImgPlan(); });
     });
   }
   function imgOpts() { return { size: 1200, square: $('imgSquare').checked ? 'pad' : false, whiten: $('imgWhiten').value, max: 1600, quality: 0.85 }; }

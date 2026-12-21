@@ -1653,12 +1653,15 @@
     // 価格を触っていなければ、登録済みの税抜・税込をそのまま送る（入力の価格が空で税抜・税込だけある商品で、名前だけ直しても両方消えていた）
     if (body.price === (p.price == null ? null : p.price) && body.tax_included === (p.tax_included ? 1 : 0)) { body.price_ex = p.price_ex == null ? null : p.price_ex; body.price_in = p.price_in == null ? null : p.price_in; }
     var sb = $('btnSave'); if (sb.disabled) return; sb.disabled = true; // 2 度押しで「他の人が先に更新しました」と出ないように
+    var saveJan = body.jan;
+    // 返事が届く前に別の商品へ移っていたら、前の商品を開き直さない（読み取り中のカメラを止めて前の商品に戻っていた）
+    var still = function () { return state.product && state.product.jan === saveJan && $('scr-prod').classList.contains('active'); };
     bumpLocal(); api('products', { method: 'PUT', body: body }).then(function (j) { bumpLocal(); sb.disabled = false;
       if (!j.ok) {
-        if (j.status === 409 && j.product) { toast(j.message || '他の人が先に更新しました', true); openProduct(j.product); return; }
+        if (j.status === 409 && j.product) { toast(j.message || '他の人が先に更新しました', true); if (still()) openProduct(j.product); return; }
         toast(j.message || '保存できませんでした', true); return;
       }
-      toast('保存しました'); openProduct(j.product);
+      toast('保存しました'); if (still()) openProduct(j.product);
     }).catch(function (e) { sb.disabled = false; handleErr(e); });
   });
 
