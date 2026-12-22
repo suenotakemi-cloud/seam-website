@@ -300,11 +300,13 @@ async function seedIfEmpty(env) {
 const numText = (v) => String(v).replace(/[０-９．]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[,，¥￥円\s]/g, '');
 const INT = (v) => { if (v == null || v === '') return null; const n = Math.round(Number(typeof v === 'number' ? v : numText(v))); return isFinite(n) ? n : null; };
 const NUM = (v) => { if (v == null || v === '') return null; const n = Number(typeof v === 'number' ? v : numText(v)); return isFinite(n) ? n : null; };
-// 空白は半角だけ詰める（全角スペース U+3000 は商品名の一部として残す。SalonPro の値をそのまま保つため）
-const STR = (v, max) => { const s = String(v == null ? '' : v).replace(/[ \t\r\n\f\v]+/g, ' ').replace(/^ +| +$/g, ''); return max ? s.slice(0, max) : s; };
+// 空白を 1 つに詰めて前後を外す。wide … 全角スペース（U+3000）を値の一部として残す（SalonPro＝商品マスタの親から届いた値・SalonPro から来た商品の編集。
+//   親の表記をそのまま保つ）。それ以外（スマホ・PC の入力、メーカーのファイル）は今までどおり全角スペースも半角 1 つに揃える（メーカー名の揺れ・辞書が当たらない、を防ぐ）
+const STR = (v, max, wide) => { const s = String(v == null ? '' : v).replace(wide ? /[ \t\r\n\f\v]+/g : /\s+/g, ' ').replace(/^\s+|\s+$/g, ''); return max ? s.slice(0, max) : s; };
 // 商品説明は改行を残す（行の中の空白だけ詰める。画面・取り込みの cleanKeepLines と同じ考え方）。3 行以上の空行は 1 行に
-const TEXT = (v, max) => { const s = String(v == null ? '' : v).replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/[ \t\f\v]+/g, ' ').replace(/^ +| +$/g, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim(); return max ? s.slice(0, max) : s; };
-export function sanitizeProduct(p) {
+const TEXT = (v, max, wide) => { const s = String(v == null ? '' : v).replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(wide ? /[ \t\f\v]+/g : /[^\S\n]+/g, ' ').replace(/^[^\S\n]+|[^\S\n]+$/g, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim(); return max ? s.slice(0, max) : s; };
+export function sanitizeProduct(p, opts) {
+  const w = !!(opts && opts.asIs);
   const jan = cleanJan(p.jan);
   const taxIncluded = p.tax_included ? 1 : 0;
   const taxRate = INT(p.tax_rate); const rate = taxRate == null ? 10 : taxRate;
@@ -316,11 +318,11 @@ export function sanitizeProduct(p) {
   }
   return {
     jan, jan_valid: janShapeOk(jan) && checkDigitOk(jan) ? 1 : 0,
-    name: STR(p.name, 300), price, tax_included: taxIncluded, tax_rate: rate, price_ex: ex, price_in: inc,
+    name: STR(p.name, 300, w), price, tax_included: taxIncluded, tax_rate: rate, price_ex: ex, price_in: inc,
     retail_price: INT(p.retail_price), cost_price: INT(p.cost_price),
-    amount: NUM(p.amount), unit: STR(p.unit, 16),
-    maker: STR(p.maker, 100), brand: STR(p.brand, 100), category: STR(p.category, 200),
-    description: TEXT(p.description, 4000), sku: STR(p.sku, 64), source: STR(p.source, 100),
+    amount: NUM(p.amount), unit: STR(p.unit, 16, w),
+    maker: STR(p.maker, 100, w), brand: STR(p.brand, 100, w), category: STR(p.category, 200, w),
+    description: TEXT(p.description, 4000, w), sku: STR(p.sku, 64, w), source: STR(p.source, 100),
     name_key: nameKey(p.name),
   };
 }

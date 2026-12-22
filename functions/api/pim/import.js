@@ -63,7 +63,7 @@ export async function commitProducts(context, account, by, b) {
     // SalonPro（商品マスタの親）からの連携は、表記の辞書を当てない（届いた値をそのまま。親の内容と食い違い、次の連携でも上書きにならなかった）
     const dict = b.sync ? null : await loadDict(env, acct);
     const products = raw.map((r) => {
-      const p = applyDict(dict, sanitizeProduct(r));
+      const p = applyDict(dict, sanitizeProduct(r, { asIs: !!b.sync })); // SalonPro（親）からは全角スペースも届いたまま
       // 元CSVの1行（見出し→値）。「菊池CSVの形＋画像」で出すために、そのまま保管する
       if (r && r._raw && typeof r._raw === 'object') { try { p.raw = JSON.stringify(r._raw); } catch (e) { /* */ } }
       const mode = r && r._mode === 'overwrite' ? 'upsert' : (r && r._mode === 'merge' ? 'merge' : (r && r._mode === 'update' ? 'update' : (r && r._mode === 'fill' ? 'fill' : 'insert_only'))); // merge … SalonPro の商品マスタで上書き（空の項目は今の値を残す）
@@ -368,6 +368,10 @@ export async function onRequestPost(context) {
         done(r.jan);
       }
       const logTs = await logDone(pageDel, pageRes);
+      // 取り消し自身の変更の記録を、控えの「この取り込みの記録」として付け替える。続きの書き換えが途中で止まってもう一度押したとき、
+      //   この記録を「あとで直された」と取り違えて、残りの商品を戻さず「あとで直されたため残した」と数えていた
+      const own = pageDel.concat(pageRes).map((j) => env.DB.prepare("UPDATE pim_import_backup SET chg_id=(SELECT MAX(c.id) FROM pim_changes c WHERE c.account_id=?1 AND c.jan=?2 AND c.kind IN ('product','delete')) WHERE import_id=?3 AND account_id=?1 AND jan=?2").bind(acct, j, importId));
+      for (let i = 0; i < own.length; i += 50) await env.DB.batch(own.slice(i, i + 50));
       for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
       delJans.push(...pageDel); resJans.push(...pageRes);
       const bst = bumps.map((x) => env.DB.prepare("UPDATE pim_import_backup SET chg_id=(SELECT MAX(c.id) FROM pim_changes c WHERE c.account_id=?1 AND c.jan=?2 AND c.kind='product' AND c.ts=?3) WHERE import_id<>?4 AND account_id=?1 AND jan=?2 AND chg_id IS NOT NULL AND chg_id<?5 AND NOT EXISTS (SELECT 1 FROM pim_changes c2 WHERE c2.account_id=?1 AND c2.jan=?2 AND c2.kind IN ('product','delete') AND c2.id>pim_import_backup.chg_id AND c2.id<?5)")

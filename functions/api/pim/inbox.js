@@ -92,7 +92,7 @@ async function receive(context, key) {
     headers = rows[headerRow].map((h, i) => String(h || '').trim() || ('(' + (i + 1) + '列目)'));
   } catch (e) { return pending('読み込めませんでした: ' + String(e && e.message || e).slice(0, 200)); }
   // 同じ見出しのファイルを前に取り込んでいれば、その列合わせで自動取り込み
-  const tpl = await env.DB.prepare('SELECT id, source, mapping, options, kind FROM pim_imports WHERE account_id=? AND headers=? AND rolled_back_at IS NULL ORDER BY id DESC LIMIT 1').bind(acct, JSON.stringify(headers)).first();
+  const tpl = await env.DB.prepare('SELECT id, source, mapping, options, kind FROM pim_imports WHERE account_id=? AND headers=? AND rolled_back_at IS NULL AND substr(IFNULL(source,\'\'),1,8)<>\'SalonPro\' ORDER BY id DESC LIMIT 1').bind(acct, JSON.stringify(headers)).first();
   if (!tpl) return pending('初めての見出しのファイルなので受信箱に置きました。PC の取り込み画面で列を合わせて取り込んでください（次回からは自動で取り込まれます）');
   let mapping = {}, options = {}; try { mapping = JSON.parse(tpl.mapping || '{}'); } catch (e) { /* */ } try { options = JSON.parse(tpl.options || '{}'); } catch (e) { /* */ }
   const kind = tpl.kind === 'update' || tpl.kind === 'fill' ? tpl.kind : 'normal';

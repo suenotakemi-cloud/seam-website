@@ -16,7 +16,7 @@ export async function onRequestPost({ request, env, data }) {
   if (f && f.count >= 10 && f.last_at && Date.now() - Date.parse(f.last_at) < 15 * 60000) return json({ ok: false, reason: 'locked', message: 'パスワードの間違いが続いたため 15 分ほど受け付けません。しばらくしてからお試しください' }, 429);
   if (!(await verifyPassword(String(b.current || ''), a.pass_hash))) {
     await env.DB.prepare('INSERT INTO pim_login_fail(login_id, count, last_at) VALUES(?, 1, ?) ON CONFLICT(login_id) DO UPDATE SET count=count+1, last_at=excluded.last_at').bind(lockKey, nowIso()).run();
-    return json({ ok: false, reason: 'bad_current', message: '今のパスワードが違います' }, 401);
+    return json({ ok: false, reason: 'bad_current', message: '今のパスワードが違います' }, 403); // 401 だと画面がログアウトしてしまう
   }
   await env.DB.prepare('DELETE FROM pim_login_fail WHERE login_id=?').bind(lockKey).run();
   const prob = passwordProblem(b.password);
