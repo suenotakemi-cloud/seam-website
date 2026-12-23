@@ -335,7 +335,8 @@ export const PUSH_IMG_AT = 'COALESCE(p.images_at, p.updated_at)';
 export const PUSH_ALL_OK_SQL = "NOT EXISTS (SELECT 1 FROM pim_images r WHERE r.account_id=p.account_id AND r.jan=p.jan AND IFNULL(r.review,'')<>'ok')";
 export const PUSH_PENDING_SQL = '(p.image_count>0 AND ' + PUSH_ALL_OK_SQL + ' AND (p.ec_push_at IS NULL OR p.ec_push_at < ' + PUSH_IMG_AT + '))';
 // 送りたいが検品待ちのもの（写真が変わっていて、撮り直しは無く、未検品の写真がある）
-export const PUSH_WAIT_REVIEW_SQL = "(p.image_count>0 AND EXISTS (SELECT 1 FROM pim_images r WHERE r.account_id=p.account_id AND r.jan=p.jan AND r.review IS NULL) AND NOT EXISTS (SELECT 1 FROM pim_images r WHERE r.account_id=p.account_id AND r.jan=p.jan AND r.review='retake') AND (p.ec_push_at IS NULL OR p.ec_push_at < " + PUSH_IMG_AT + '))';
+// 検品待ち … 写真のうち OK でないもの（未検品・撮り直し）があり、まだ送っていない（写真が変わった）商品。撮り直しの商品も数える（どの数にも入らず、送れない理由が見えなかった）
+export const PUSH_WAIT_REVIEW_SQL = "(p.image_count>0 AND NOT " + PUSH_ALL_OK_SQL + " AND (p.ec_push_at IS NULL OR p.ec_push_at < " + PUSH_IMG_AT + '))';
 export const READY_SQL = "(p.image_count>0 AND p.sku IS NOT NULL AND p.sku<>'' AND p.price_ex IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pim_images r WHERE r.account_id=p.account_id AND r.jan=p.jan AND r.review='retake'))";
 export const PRODUCT_COLS = ['jan', 'jan_valid', 'name', 'price', 'tax_included', 'tax_rate', 'price_ex', 'price_in', 'retail_price', 'cost_price', 'amount', 'unit', 'maker', 'brand', 'category', 'description', 'sku', 'source', 'name_key'];
 

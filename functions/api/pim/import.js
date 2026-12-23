@@ -341,9 +341,10 @@ export async function onRequestPost(context) {
       const rows = rs.results || [];
       if (!rows.length) break;
       const cur = await loadExisting(rows.map((r) => r.jan));
-      const stmts = [], pageDel = [], pageRes = [], bumps = [];
+      const stmts = [], pageDel = [], pageRes = [], bumps = [], starts = [];
       const done = (jan) => stmts.push(env.DB.prepare('DELETE FROM pim_import_backup WHERE import_id=? AND account_id=? AND jan=?').bind(importId, acct, jan));
       for (const r of rows) {
+        starts.push(stmts.length); // 1 商品ぶんの文の始まり（同じまとまりで送り、途中で分けない）
         const now = cur[r.jan];
         // この取り込みのあとに直された商品は戻さない（後の取り込み・スマホや PC での編集・注意の解決の内容を消さない）
         if (r.later || (now && now.import_id && now.import_id > importId)) { keptLater++; done(r.jan); continue; }
@@ -388,7 +389,17 @@ export async function onRequestPost(context) {
       //   この記録を「あとで直された」と取り違えて、残りの商品を戻さず「あとで直されたため残した」と数えていた
       const own = pageDel.concat(pageRes).map((j) => env.DB.prepare("UPDATE pim_import_backup SET chg_id=(SELECT MAX(c.id) FROM pim_changes c WHERE c.account_id=?1 AND c.jan=?2 AND c.kind IN ('product','delete')) WHERE import_id=?3 AND account_id=?1 AND jan=?2").bind(acct, j, importId));
       for (let i = 0; i < own.length; i += 50) await env.DB.batch(own.slice(i, i + 50));
-      for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+      // 1 商品ぶんの文（作り直し・在庫の行・控えの片付け）を別々のまとまりに分けない。分かれて後ろが止まると、もう一度押したときに
+      //   商品だけあって在庫の行が戻らず、「あとで直された」と数えて控えを捨てていた
+      starts.push(stmts.length);
+      let buf = [];
+      for (let g = 0; g < starts.length - 1; g++) {
+        const grp = stmts.slice(starts[g], starts[g + 1]);
+        if (buf.length + grp.length > 50 && buf.length) { await env.DB.batch(buf); buf = []; }
+        if (grp.length > 50) { for (let i = 0; i < grp.length; i += 50) await env.DB.batch(grp.slice(i, i + 50)); continue; }
+        buf.push(...grp);
+      }
+      if (buf.length) await env.DB.batch(buf);
       delJans.push(...pageDel); resJans.push(...pageRes);
       const bst = bumps.map((x) => env.DB.prepare("UPDATE pim_import_backup SET chg_id=(SELECT MAX(c.id) FROM pim_changes c WHERE c.account_id=?1 AND c.jan=?2 AND c.kind='product' AND c.ts=?3) WHERE import_id<>?4 AND account_id=?1 AND jan=?2 AND chg_id IS NOT NULL AND chg_id<?5 AND NOT EXISTS (SELECT 1 FROM pim_changes c2 WHERE c2.account_id=?1 AND c2.jan=?2 AND c2.kind IN ('product','delete') AND c2.id>pim_import_backup.chg_id AND c2.id<?5)")
         .bind(acct, x.jan, logTs || '', importId, x.mine));
@@ -402,10 +413,13 @@ export async function onRequestPost(context) {
       return json({ ok: false, reason: 'rollback_failed', message: '取り消しの途中で止まりました。もう一度「取り消す」を押してください（' + String((e && e.message) || e).slice(0, 80) + '）', deleted, restored }, 500);
     }
     // この取り込みで積んだ未解決の注意も閉じる
+    // SalonPro からの連携を取り消したら、次の「前回からの差分」の起点も消す（起点は進んだままなので、差分では取り消した商品が戻ってこなかった）。次は「全件」で取り込み直す
+    let resync = false;
+    if (/^SalonPro/.test(String(imp.source || ''))) { try { await env.DB.prepare('UPDATE pim_accounts SET master_synced_at=NULL WHERE id=?').bind(acct).run(); resync = true; } catch (e) { /* 列が無い */ } }
     await env.DB.prepare('UPDATE pim_issues SET status=\'resolved\', resolution=\'rolled_back\', resolved_at=?, resolved_by=? WHERE account_id=? AND import_id=? AND status=\'open\'').bind(ts, by || null, acct, importId).run();
     if (delJans.length) notifyWebhook(context, data.account, 'delete', delJans, by);
     if (resJans.length) notifyWebhook(context, data.account, 'product', resJans, by);
-    return json({ ok: true, import_id: importId, deleted, restored, kept_with_images: keptWithImages, kept_later: keptLater, missing });
+    return json({ ok: true, import_id: importId, deleted, restored, kept_with_images: keptWithImages, kept_later: keptLater, missing, resync });
   }
 
   // SalonPro の「全件」の連携で、SalonPro の商品マスタに無い商品を消す（要望 289。画面で「SalonPro に無い商品を消す」に印を付けたときだけ）
@@ -419,6 +433,8 @@ export async function onRequestPost(context) {
     if (!imp) return json({ ok: false, reason: 'not_found', message: '取り込みが見つかりません' }, 404);
     if (imp.rolled_back_at) return json({ ok: false, reason: 'rolled_back', message: 'この取り込みは取り消されています' }, 409);
     const since = imp.ts || '';
+    // 消すのは、いま保存したばかりの SalonPro の全件の取り込みでだけ（古い取り込みの番号で消すと、取り消しの期限を過ぎていて元に戻せない）
+    if (!/^SalonPro/.test(String(imp.source || '')) || !imp.ts || Date.now() - Date.parse(imp.ts) > 86400000) return json({ ok: false, reason: 'not_sync', message: '消せるのは、いま保存した SalonPro の「全件」の取り込みだけです。もう一度「全件」から取り込んでください' }, 409);
     if (action === 'prune_plan') {
       const keep = new Set((Array.isArray(b.keep) ? b.keep : []).map((j) => cleanJan(j)).filter(Boolean));
       if (!keep.size) return json({ ok: false, reason: 'no_keep', message: 'SalonPro の商品が 0 件のため、消すものを決められません' }, 400);
@@ -462,7 +478,7 @@ export async function onRequestPost(context) {
       for (let k = 1; k < rs.length; k += 3) { const jan = who[(i + k - 1) / 3]; if (rs[k].meta && rs[k].meta.changes) deleted.push(jan); else kept.push(jan); }
     }
     // 消せなかった（その間に変わった）商品の控えは外す（取り消しで「元に戻す」ものが無いので）
-    for (let i = 0; i < kept.length; i += 90) { const part = kept.slice(i, i + 90); await env.DB.prepare('DELETE FROM pim_import_backup WHERE import_id=? AND account_id=? AND jan IN (' + part.map(() => '?').join(',') + ')').bind(importId, acct, ...part).run(); }
+    for (let i = 0; i < kept.length; i += 90) { const part = kept.slice(i, i + 90); await env.DB.prepare('DELETE FROM pim_import_backup WHERE import_id=? AND account_id=? AND jan IN (' + part.map(() => '?').join(',') + ') AND EXISTS (SELECT 1 FROM pim_products x WHERE x.account_id=pim_import_backup.account_id AND x.jan=pim_import_backup.jan)').bind(importId, acct, ...part).run(); } // 同時に押した別の消去が消した商品の控えは残す（外すと元に戻せない）
     if (deleted.length) {
       await logChanges(env, acct, deleted, 'delete', by);
       // 取り消しで「あとで直された」を見分けるため、控えに削除の記録の番号を付ける

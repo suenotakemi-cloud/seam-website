@@ -481,7 +481,7 @@
     <details style="margin-bottom:12px" id="ecDet"><summary style="font-size:13px;cursor:pointer">EC（SalonPro）へ写真を送る</summary>
       <p style="margin-top:8px" id="ecState" class="small">確認しています…</p>
       <button class="btn" id="btnEcPush">送信待ちを送る</button>
-      <p class="small" style="margin-top:8px">キーの設定は PC の「設定」タブから。自動送信を入れていれば、撮った写真はそのまま SalonPro に届きます。</p>
+      <p class="small" style="margin-top:8px">キーの設定は PC の「設定」タブから。自動送信を入れていれば、PC の「検品」タブで写真がすべて OK になったときに SalonPro に届きます（OK になっていない写真がある商品は送りません）。</p>
     </details>
     <details style="margin-bottom:12px"><summary style="font-size:13px;cursor:pointer">データを出力する（CSV をこの端末に保存）</summary>
       <p style="margin-top:8px">PC の取り込み画面と同じものを、スマホからも落とせます。iPhone は「ファイル」に保存、または共有から送れます。</p>
@@ -686,7 +686,7 @@
       if (!j.ok) { el.textContent = '確認できません'; return; }
       if (!j.ec.has_key) { el.textContent = 'まだ設定されていません（PC の設定タブでキーを入れてください）'; return; }
       if (j.ec.connected === false) { el.textContent = 'SalonPro につながっていません: ' + String(j.ec.status || '').replace(/^ng:\s*/, '') + '（PC の設定タブでキーを貼り直してください）'; return; }
-      el.textContent = '送り先 ' + j.ec.url + '／自動送信 ' + (j.ec.auto ? '入' : '切') + '／送信待ち ' + j.pending + ' 件' + (j.failed ? '・送れなかったもの ' + j.failed + ' 件' : '');
+      el.textContent = '送り先 ' + j.ec.url + '／自動送信 ' + (j.ec.auto ? '入' : '切') + '／送信待ち ' + j.pending + ' 件' + (j.wait_review ? '・検品待ち ' + j.wait_review + ' 件（PC の「検品」で OK にすると送れます）' : '') + (j.failed ? '・送れなかったもの ' + j.failed + ' 件' : '');
       $('btnEcPush').disabled = !j.pending;
     }).catch(function () { el.textContent = '確認できません'; });
   }
@@ -1670,7 +1670,7 @@
     $('nJan').textContent = jan === 'auto' ? '仮コード（登録時に自動で振ります・EAN-13 として印刷できます）' : 'JAN ' + jan;
     $('nName').value = ''; $('nPrice').value = ''; $('nAmount').value = ''; $('nUnit').value = ''; $('nSku').value = '';
     $('nTaxEx').classList.add('on'); $('nTaxIn').classList.remove('on');
-    state.newJan = jan;
+    state.newJan = jan; state.newSeq = (state.newSeq || 0) + 1; // 開くたびに番号（「JAN なし」は毎回 'auto' なので、JAN だけでは開き直しを見分けられない）
     C.beep(false);
     show('scr-new');
     setTimeout(function () { $('nName').focus(); }, 60);
@@ -1688,8 +1688,8 @@
     if (Number.isNaN(body.price) || Number.isNaN(body.amount)) { toast('価格・内容量は数字で入れてください（例: 1980）', true); return; }
     // 返事を待つ間は押せなくする（仮コードは押すたびに新しい番号になるので、2 度押すと同じ商品が 2 つできていた）
     var cb = $('btnCreate'); if (cb.disabled) return; cb.disabled = true;
-    var sentJan = state.newJan; // 返事を待つ間にキャンセルして別の商品へ移っていたら、前の商品の画面に引き戻さない
-    var still = function () { return $('scr-new').classList.contains('active') && state.newJan === sentJan; };
+    var sentJan = state.newJan, sentSeq = state.newSeq; // 返事を待つ間にキャンセルして別の商品へ移っていたら、前の商品の画面に引き戻さない
+    var still = function () { return $('scr-new').classList.contains('active') && state.newJan === sentJan && state.newSeq === sentSeq; };
     api('products', { method: 'PUT', body: body }).then(function (j) {
       cb.disabled = false;
       if (!j.ok) {
