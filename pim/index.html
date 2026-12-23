@@ -994,7 +994,7 @@
     $('kindNote').innerHTML = kind ? '撮り方: <b>' + esc(kind.icon + ' ' + kind.label) + '</b>（1枚目＝' + esc(kind.slots[0][0]) + '）。まず読ませるもの: <b>' + esc(ci.read) + '</b>' + (ci.note ? '。' + esc(ci.note) : '') + ' <a href="./photo-guide.html#k-' + kind.key + '" target="_blank" rel="noopener">📖 ガイド</a>' : '';
   }
   function openProductQuiet(p) { state.product = p; renderGrid(); renderRaw(p); $('pName').textContent = p.name; var amt = p.amount != null ? (Math.round(p.amount * 100) / 100) + (p.unit || '') : '—';
-    $('pMeta').innerHTML = '<span>税抜 <b>' + esc(C.fmtYen(p.price_ex)) + '</b></span><span>税込 <b>' + esc(C.fmtYen(p.price_in)) + '</b></span><span>内容量 <b>' + esc(amt) + '</b></span>' + (p.maker ? '<span>' + esc(p.maker) + '</span>' : '') + (p.brand ? '<span>' + esc(p.brand) + '</span>' : '') + (p.sku ? '<span>商品コード <b>' + esc(p.sku) + '</b></span>' : '<span style="color:var(--ng)">商品コード 未入力</span>');
+    $('pMeta').innerHTML = '<span>税抜 <b>' + esc(C.fmtYen(p.price_ex)) + '</b></span><span>税込 <b>' + esc(C.fmtYen(p.price_in)) + '</b></span><span>内容量 <b>' + esc(amt) + '</b></span>' + (p.category ? '<span>' + esc(p.category) + '</span>' : '') + (p.maker ? '<span>' + esc(p.maker) + '</span>' : '') + (p.brand ? '<span>' + esc(p.brand) + '</span>' : '') + (p.sku ? '<span>商品コード <b>' + esc(p.sku) + '</b></span>' : '<span style="color:var(--ng)">商品コード 未入力</span>');
     $('hsub').textContent = p.name.slice(0, 24) + (p.updated_by ? '（最終更新: ' + p.updated_by + '）' : ''); }
   function renderGrid() {
     if (!state.product) return; // 送信中に商品画面を離れた（スキャンへ・次の商品へ）
@@ -1688,13 +1688,15 @@
     if (Number.isNaN(body.price) || Number.isNaN(body.amount)) { toast('価格・内容量は数字で入れてください（例: 1980）', true); return; }
     // 返事を待つ間は押せなくする（仮コードは押すたびに新しい番号になるので、2 度押すと同じ商品が 2 つできていた）
     var cb = $('btnCreate'); if (cb.disabled) return; cb.disabled = true;
+    var sentJan = state.newJan; // 返事を待つ間にキャンセルして別の商品へ移っていたら、前の商品の画面に引き戻さない
+    var still = function () { return $('scr-new').classList.contains('active') && state.newJan === sentJan; };
     api('products', { method: 'PUT', body: body }).then(function (j) {
       cb.disabled = false;
       if (!j.ok) {
-        if (j.status === 409 && j.product) { toast(j.message || '他の人が先に登録しました', true); openProduct(j.product); return; }
+        if (j.status === 409 && j.product) { toast(j.message || '他の人が先に登録しました', true); if (still()) openProduct(j.product); return; }
         toast(j.message || '登録できませんでした', true); return;
       }
-      toast(state.newJan === 'auto' ? '仮コード ' + j.product.jan + ' で登録しました。ラベルは PC の商品一覧から印刷できます' : '登録しました。写真をどうぞ'); openProduct(j.product); loadStatus().catch(function () { /* */ });
+      toast(sentJan === 'auto' ? '仮コード ' + j.product.jan + ' で登録しました。ラベルは PC の商品一覧から印刷できます' : '登録しました（' + j.product.jan + '）' + (still() ? '。写真をどうぞ' : '')); if (still()) openProduct(j.product); loadStatus().catch(function () { /* */ });
     }).catch(function (e) { cb.disabled = false; handleErr(e); });
   });
   $('btnNewCancel').addEventListener('click', function () { show('scr-scan'); });

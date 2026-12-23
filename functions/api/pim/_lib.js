@@ -304,7 +304,8 @@ const NUM = (v) => { if (v == null || v === '') return null; const n = Number(ty
 //   親の表記をそのまま保つ）。それ以外（スマホ・PC の入力、メーカーのファイル）は今までどおり全角スペースも半角 1 つに揃える（メーカー名の揺れ・辞書が当たらない、を防ぐ）
 const STR = (v, max, wide) => { const s = String(v == null ? '' : v).replace(wide ? /[ \t\r\n\f\v]+/g : /\s+/g, ' ').replace(/^\s+|\s+$/g, ''); return max ? s.slice(0, max) : s; };
 // 商品説明は改行を残す（行の中の空白だけ詰める。画面・取り込みの cleanKeepLines と同じ考え方）。3 行以上の空行は 1 行に
-const TEXT = (v, max, wide) => { const s = String(v == null ? '' : v).replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(wide ? /[ \t\f\v]+/g : /[^\S\n]+/g, ' ').replace(/^[^\S\n]+|[^\S\n]+$/g, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim(); return max ? s.slice(0, max) : s; };
+const TEXT = (v, max, wide) => { if (wide) { const w = String(v == null ? '' : v).replace(/\r\n?/g, '\n').replace(/^\s+|\s+$/g, ''); return max ? w.slice(0, max) : w; } // SalonPro（親）からは行頭の全角の字下げ・空白もそのまま（前後だけ外す）
+  const s = String(v == null ? '' : v).replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(wide ? /[ \t\f\v]+/g : /[^\S\n]+/g, ' ').replace(/^[^\S\n]+|[^\S\n]+$/g, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim(); return max ? s.slice(0, max) : s; };
 export function sanitizeProduct(p, opts) {
   const w = !!(opts && opts.asIs);
   const jan = cleanJan(p.jan);
@@ -330,7 +331,11 @@ export function sanitizeProduct(p, opts) {
 // SalonPro へ送る「送信待ち」: 写真があり、撮り直しの指示が無く、まだ送っていないか、送ったあとに写真が変わったもの
 //   SalonPro へ送るのは写真だけなので、写真の変更（images_at）で見る。商品名・価格の修正、取り込み・取り消しでは送信待ちにならない
 export const PUSH_IMG_AT = 'COALESCE(p.images_at, p.updated_at)';
-export const PUSH_PENDING_SQL = "(p.image_count>0 AND NOT EXISTS (SELECT 1 FROM pim_images r WHERE r.account_id=p.account_id AND r.jan=p.jan AND r.review='retake') AND (p.ec_push_at IS NULL OR p.ec_push_at < " + PUSH_IMG_AT + '))';
+// 送るのは、写真がすべて検品で「OK」になった商品だけ（未検品・撮り直しの写真が 1 枚でもあれば送らない。要望 290）
+export const PUSH_ALL_OK_SQL = "NOT EXISTS (SELECT 1 FROM pim_images r WHERE r.account_id=p.account_id AND r.jan=p.jan AND IFNULL(r.review,'')<>'ok')";
+export const PUSH_PENDING_SQL = '(p.image_count>0 AND ' + PUSH_ALL_OK_SQL + ' AND (p.ec_push_at IS NULL OR p.ec_push_at < ' + PUSH_IMG_AT + '))';
+// 送りたいが検品待ちのもの（写真が変わっていて、撮り直しは無く、未検品の写真がある）
+export const PUSH_WAIT_REVIEW_SQL = "(p.image_count>0 AND EXISTS (SELECT 1 FROM pim_images r WHERE r.account_id=p.account_id AND r.jan=p.jan AND r.review IS NULL) AND NOT EXISTS (SELECT 1 FROM pim_images r WHERE r.account_id=p.account_id AND r.jan=p.jan AND r.review='retake') AND (p.ec_push_at IS NULL OR p.ec_push_at < " + PUSH_IMG_AT + '))';
 export const READY_SQL = "(p.image_count>0 AND p.sku IS NOT NULL AND p.sku<>'' AND p.price_ex IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pim_images r WHERE r.account_id=p.account_id AND r.jan=p.jan AND r.review='retake'))";
 export const PRODUCT_COLS = ['jan', 'jan_valid', 'name', 'price', 'tax_included', 'tax_rate', 'price_ex', 'price_in', 'retail_price', 'cost_price', 'amount', 'unit', 'maker', 'brand', 'category', 'description', 'sku', 'source', 'name_key'];
 

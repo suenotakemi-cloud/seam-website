@@ -115,7 +115,7 @@ export async function onRequestPost(context) {
     const on = b.on ? 1 : 0;
     if (on && !ecKeyOk(a.ec_key)) return json({ ok: false, reason: 'no_key', message: '先に SalonPro のキーを保存してください' }, 400);
     await env.DB.prepare('UPDATE pim_accounts SET ec_auto=?, updated_at=? WHERE id=?').bind(on, ts, id).run();
-    return json({ ok: true, ec_auto: !!on, message: on ? '写真を撮ったら自動で SalonPro に送ります' : '自動送信をやめました（PC の「EC 送信」から送れます）' });
+    return json({ ok: true, ec_auto: !!on, message: on ? '検品で写真がすべて OK になったら、自動で SalonPro に送ります' : '自動送信をやめました（PC の「EC 送信」から送れます）' });
   }
   if (action === 'inbox_key') {
     const key = newInboxKey();

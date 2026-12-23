@@ -265,7 +265,11 @@ export async function commitProducts(context, account, by, b) {
 // 注意の「届いた内容」。長すぎるときは元の行（raw）を外す（途中で切ると JSON が壊れ、「届いた方で上書き」が選べなかった）
 function incomingJson(x) {
   let t = JSON.stringify(x);
-  if (t.length > 60000 && x && typeof x === 'object') { const y = Object.assign({}, x); delete y.raw; t = JSON.stringify(y); }
+  if (t.length > 60000 && x && typeof x === 'object') {
+    // 元の行（サーバーで作る注意は raw・画面から届く注意は _raw）を外す。ファイル内の重複は配列なので 1 件ずつ外す
+    const strip = (o) => { if (!o || typeof o !== 'object') return o; const y = Object.assign({}, o); delete y.raw; delete y._raw; return y; };
+    t = JSON.stringify(Array.isArray(x) ? x.map(strip) : strip(x));
+  }
   return t.length > 60000 ? null : t;
 }
 
@@ -355,6 +359,18 @@ export async function onRequestPost(context) {
         } else {
           let prev = null; try { prev = JSON.parse(r.before); } catch (e) { prev = null; }
           if (!prev) { missing++; done(r.jan); continue; }
+          if (prev._pruned) {
+            // 「SalonPro に無い商品を消す」で消した商品 → 作り直す（その後に同じ JAN で登録し直されていたら、そちらを残す）
+            if (now) { keptLater++; done(r.jan); continue; }
+            const stock = Array.isArray(prev._stock) ? prev._stock : [];
+            const cols = Object.keys(prev).filter((c) => c !== '_pruned' && c !== '_stock' && /^[a-z][a-z0-9_]*$/.test(c) && c !== 'updated_at' && c !== 'updated_by');
+            stmts.push(env.DB.prepare('INSERT OR IGNORE INTO pim_products(' + cols.concat(['updated_at', 'updated_by']).join(',') + ') VALUES(' + cols.concat(['updated_at', 'updated_by']).map(() => '?').join(',') + ')').bind(...cols.map((c) => (prev[c] == null ? null : prev[c])), ts, by || null));
+            for (const st of stock) {
+              const sc = Object.keys(st).filter((c) => /^[a-z][a-z0-9_]*$/.test(c));
+              if (sc.length) stmts.push(env.DB.prepare('INSERT INTO pim_stock(' + sc.join(',') + ') VALUES(' + sc.map(() => '?').join(',') + ')').bind(...sc.map((c) => (st[c] == null ? null : st[c]))));
+            }
+            restored++; pageRes.push(r.jan); done(r.jan); continue;
+          }
           const cols = PRODUCT_COLS.filter((c) => c !== 'jan').concat(['raw', 'source', 'import_id']);
           const sets = cols.map((c) => c + '=?').join(', ') + ', updated_at=?, updated_by=?';
           const vals = cols.map((c) => (prev[c] == null ? null : prev[c])).concat([ts, by || null]);
@@ -390,6 +406,71 @@ export async function onRequestPost(context) {
     if (delJans.length) notifyWebhook(context, data.account, 'delete', delJans, by);
     if (resJans.length) notifyWebhook(context, data.account, 'product', resJans, by);
     return json({ ok: true, import_id: importId, deleted, restored, kept_with_images: keptWithImages, kept_later: keptLater, missing });
+  }
+
+  // SalonPro の「全件」の連携で、SalonPro の商品マスタに無い商品を消す（要望 289。画面で「SalonPro に無い商品を消す」に印を付けたときだけ）
+  //   'prune_plan' { import_id, keep:[SalonPro にある JAN] } → { delete:[{jan,name,sku,maker}], with_images, touched }  … 消す候補を出すだけ（何も変えない）
+  //   'prune'      { import_id, jans:[...] }                 → { deleted, skipped }                                   … 200 件ずつ消す
+  //   消すのは写真が 0 枚の商品だけ（撮影の成果を失わない）。取り込みを始めた後に直された商品も消さない。
+  //   消す前の内容は pim_import_backup に残すので、取り込み履歴の「取り消す」で元に戻せる
+  if (action === 'prune_plan' || action === 'prune') {
+    const importId = parseInt(b.import_id, 10) || 0;
+    const imp = await env.DB.prepare('SELECT * FROM pim_imports WHERE id=? AND account_id=?').bind(importId, acct).first();
+    if (!imp) return json({ ok: false, reason: 'not_found', message: '取り込みが見つかりません' }, 404);
+    if (imp.rolled_back_at) return json({ ok: false, reason: 'rolled_back', message: 'この取り込みは取り消されています' }, 409);
+    const since = imp.ts || '';
+    if (action === 'prune_plan') {
+      const keep = new Set((Array.isArray(b.keep) ? b.keep : []).map((j) => cleanJan(j)).filter(Boolean));
+      if (!keep.size) return json({ ok: false, reason: 'no_keep', message: 'SalonPro の商品が 0 件のため、消すものを決められません' }, 400);
+      const rs = await env.DB.prepare('SELECT jan, name, sku, maker, image_count, updated_at FROM pim_products WHERE account_id=? ORDER BY jan').bind(acct).all();
+      const all = rs.results || [], del = [], withImg = [];
+      let touched = 0;
+      for (const r of all) {
+        if (keep.has(r.jan)) continue;
+        if (r.image_count > 0) withImg.push({ jan: r.jan, name: r.name, sku: r.sku });
+        else if (String(r.updated_at || '') > since) touched++; // 取り込みを始めた後に誰かが直した・登録した商品は消さない
+        else del.push({ jan: r.jan, name: r.name, sku: r.sku, maker: r.maker });
+      }
+      return json({ ok: true, total: all.length, keep: keep.size, delete: del, with_images: withImg.length, with_images_list: withImg.slice(0, 50), touched });
+    }
+    const jans = Array.from(new Set((Array.isArray(b.jans) ? b.jans : []).map((j) => cleanJan(j)).filter(Boolean))).slice(0, 200);
+    if (!jans.length) return json({ ok: true, deleted: 0, skipped: 0 });
+    const cur = await loadExisting(jans);
+    const inBackup = new Set(), stockOf = {};
+    for (let i = 0; i < jans.length; i += 90) {
+      const part = jans.slice(i, i + 90), q = part.map(() => '?').join(',');
+      const br = await env.DB.prepare('SELECT jan FROM pim_import_backup WHERE import_id=? AND account_id=? AND jan IN (' + q + ')').bind(importId, acct, ...part).all();
+      (br.results || []).forEach((r) => inBackup.add(r.jan)); // この取り込みで保存した商品（SalonPro にある）は消さない
+      const sr = await env.DB.prepare('SELECT * FROM pim_stock WHERE account_id=? AND jan IN (' + q + ')').bind(acct, ...part).all();
+      (sr.results || []).forEach((r) => { (stockOf[r.jan] = stockOf[r.jan] || []).push(r); });
+    }
+    const stmts = [], who = [];
+    let skipped = 0;
+    for (const jan of jans) {
+      const p = cur[jan];
+      if (!p || p.image_count > 0 || String(p.updated_at || '') > since || inBackup.has(jan)) { skipped++; continue; }
+      const before = JSON.stringify(Object.assign({}, p, { _pruned: 1, _stock: stockOf[jan] || [] }));
+      stmts.push(env.DB.prepare('INSERT OR IGNORE INTO pim_import_backup(import_id, account_id, jan, before) VALUES(?,?,?,?)').bind(importId, acct, jan, before));
+      // 控えを残してから消す。読んだ後に写真が付いた・直された商品は消さない（updated_at と写真 0 枚で確かめる）
+      stmts.push(env.DB.prepare('DELETE FROM pim_products WHERE account_id=? AND jan=? AND image_count=0 AND updated_at=? AND NOT EXISTS (SELECT 1 FROM pim_images i WHERE i.account_id=? AND i.jan=?)').bind(acct, jan, p.updated_at, acct, jan));
+      stmts.push(env.DB.prepare('DELETE FROM pim_stock WHERE account_id=? AND jan=? AND NOT EXISTS (SELECT 1 FROM pim_products x WHERE x.account_id=? AND x.jan=?)').bind(acct, jan, acct, jan));
+      who.push(jan);
+    }
+    const deleted = [], kept = [];
+    for (let i = 0; i < stmts.length; i += 48) {
+      const rs = await env.DB.batch(stmts.slice(i, i + 48));
+      for (let k = 1; k < rs.length; k += 3) { const jan = who[(i + k - 1) / 3]; if (rs[k].meta && rs[k].meta.changes) deleted.push(jan); else kept.push(jan); }
+    }
+    // 消せなかった（その間に変わった）商品の控えは外す（取り消しで「元に戻す」ものが無いので）
+    for (let i = 0; i < kept.length; i += 90) { const part = kept.slice(i, i + 90); await env.DB.prepare('DELETE FROM pim_import_backup WHERE import_id=? AND account_id=? AND jan IN (' + part.map(() => '?').join(',') + ')').bind(importId, acct, ...part).run(); }
+    if (deleted.length) {
+      await logChanges(env, acct, deleted, 'delete', by);
+      // 取り消しで「あとで直された」を見分けるため、控えに削除の記録の番号を付ける
+      const st = deleted.map((j) => env.DB.prepare("UPDATE pim_import_backup SET chg_id=(SELECT MAX(c.id) FROM pim_changes c WHERE c.account_id=?1 AND c.jan=?2 AND c.kind='delete') WHERE import_id=?3 AND account_id=?1 AND jan=?2").bind(acct, j, importId));
+      for (let i = 0; i < st.length; i += 50) await env.DB.batch(st.slice(i, i + 50));
+      notifyWebhook(context, data.account, 'delete', deleted, by);
+    }
+    return json({ ok: true, deleted: deleted.length, skipped: skipped + kept.length });
   }
 
   if (action === 'finish') {

@@ -5,10 +5,10 @@
 //        POST /api/pim/push { action:'verify', jans? } → 「送れなかったもの」を SalonPro で確かめ、届いていれば送信ずみに直す
 //             「未登録」だったものが見つかれば（頭の 0 を外した 12 桁の JAN で登録されている など）送信待ちに戻す
 //        POST /api/pim/push { all:true, limit:20 } → 送信待ちの古い順に送る
-//   「送信待ち」= 写真が 1 枚以上あり、撮り直しの指示が付いていない商品のうち、
+//   「送信待ち」= 写真が 1 枚以上あり、写真がすべて検品で「OK」になっている商品のうち（未検品・撮り直しの写真があれば送らない。要望 290）、
 //                 まだ送っていない（ec_push_at が無い）か、送ったあとに写真が変わったもの（images_at。商品名・価格の修正や取り込みでは送信待ちにしない）
 //   送信は毎回 mode=replace。SalonPro 側の写真は 商品登録システムの 1〜5 枚目でそっくり置き換わる（並び順の先頭が主画像）
-import { json, cleanJan, userOf, PUSH_PENDING_SQL, PUSH_IMG_AT } from './_lib.js';
+import { json, cleanJan, userOf, PUSH_PENDING_SQL, PUSH_WAIT_REVIEW_SQL, PUSH_IMG_AT } from './_lib.js';
 import { pushJans, ecKeyOk, ecBase, reconcile } from './_salonpro.js';
 
 const PENDING_SQL = PUSH_PENDING_SQL; // 写真が変わったものだけ（_lib.js）
@@ -21,13 +21,14 @@ export async function onRequestGet({ request, env, data }) {
   const pending = await env.DB.prepare('SELECT COUNT(*) AS n FROM pim_products p WHERE p.account_id=? AND ' + PENDING_SQL).bind(acct).first();
   const failed = await env.DB.prepare("SELECT COUNT(*) AS n FROM pim_products p WHERE p.account_id=? AND p.ec_push_status IS NOT NULL AND p.ec_push_status<>'ok'").bind(acct).first();
   const sent = await env.DB.prepare("SELECT COUNT(*) AS n FROM pim_products p WHERE p.account_id=? AND p.ec_push_status='ok'").bind(acct).first();
+  const waitReview = await env.DB.prepare('SELECT COUNT(*) AS n FROM pim_products p WHERE p.account_id=? AND ' + PUSH_WAIT_REVIEW_SQL).bind(acct).first();
   const items = await env.DB.prepare('SELECT jan, name, sku, brand, image_count, updated_at, ' + PUSH_IMG_AT + ' AS images_at, ec_push_at, ec_push_status, ec_push_msg FROM pim_products p WHERE p.account_id=? AND ' + PENDING_SQL + ' ORDER BY ' + RETRY_LAST + PUSH_IMG_AT + ' LIMIT ?').bind(acct, limit).all();
   const errs = await env.DB.prepare("SELECT jan, name, ec_push_at, ec_push_status, ec_push_msg FROM pim_products p WHERE p.account_id=? AND p.ec_push_status IS NOT NULL AND p.ec_push_status<>'ok' ORDER BY p.ec_push_at DESC LIMIT 100").bind(acct).all();
   const last = await env.DB.prepare('SELECT MAX(ec_push_at) AS at FROM pim_products WHERE account_id=?').bind(acct).first();
   return json({
     ok: true,
     ec: { url: ecBase(a), has_key: ecKeyOk(a.ec_key), auto: !!a.ec_auto, status: a.ec_status || null, status_at: a.ec_status_at || null, connected: a.ec_status ? /^ok/.test(a.ec_status) : null },
-    pending: pending ? pending.n : 0, failed: failed ? failed.n : 0, sent: sent ? sent.n : 0,
+    pending: pending ? pending.n : 0, failed: failed ? failed.n : 0, sent: sent ? sent.n : 0, wait_review: waitReview ? waitReview.n : 0,
     last: last ? last.at : null, items: items.results || [], errors: errs.results || [],
   });
 }
@@ -70,7 +71,8 @@ export async function onRequestPost({ request, env, data }) {
 
   const results = await pushJans(env, a, jans, by, 15000); // Cloudflare は約 100 秒で応答を打ち切る。1 件が最悪 80 秒（送信 60 + 確認 20）かかるので、新しい商品に手を付けるのは 15 秒まで（残りは送信待ちのまま次へ）
   const okN = results.filter((r) => r.ok).length;
-  const skipped = results.filter((r) => r.skipped).length;
+  const skipped = results.filter((r) => r.skipped && r.code === 'no_images').length;
+  const unreviewed = results.filter((r) => r.skipped && (r.code === 'unreviewed' || r.code === 'retake')).length;
   const stopped = results.some((r) => r.code === 'stopped');
   const budget = results.some((r) => r.code === 'budget');
   const ng = results.filter((r) => !r.ok && !r.skipped && r.code !== 'stopped' && r.code !== 'budget');
@@ -78,7 +80,8 @@ export async function onRequestPost({ request, env, data }) {
   let message = okN + ' 件を SalonPro に送りました';
   if (ng.length) message += '／' + ng.length + ' 件は送れませんでした' + (notFound ? '（' + notFound + ' 件は SalonPro に商品が未登録）' : '');
   if (skipped) message += '／' + skipped + ' 件は写真がまだありません';
+  if (unreviewed) message += '／' + unreviewed + ' 件は検品で OK になっていない写真があるため送っていません（「検品」タブで OK にすると送れます）';
   if (stopped) message += '／キーか接続の問題なので途中で止めました（設定タブで確認してください）';
   if (budget) message += '／時間がかかっているので残りは次の送信に回しました';
-  return json({ ok: true, sent: okN, failed: ng.length, skipped, stopped, more: budget, not_found: notFound, results, message });
+  return json({ ok: true, sent: okN, failed: ng.length, skipped, unreviewed, stopped, more: budget, not_found: notFound, results, message });
 }

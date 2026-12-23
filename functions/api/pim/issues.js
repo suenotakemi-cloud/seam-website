@@ -57,6 +57,8 @@ export async function onRequestPost(context) {
     if (Array.isArray(is.incoming)) cand = is.incoming[resolution === 'keep_index' ? (parseInt(b.index, 10) || 0) : 0] || null;
     else cand = is.incoming;
     const p = cand ? (cand._mode === 'merge' ? sanitizeProduct(cand, { asIs: true }) : applyDict(await loadDict(env, acct), sanitizeProduct(cand))) : null; // SalonPro（親）からの分は辞書を当てない
+    // 元のファイルの行（raw）も一緒に残す（元の形の書き出しで、この商品だけ列が空になっていた）
+    if (p && cand) { if (typeof cand.raw === 'string' && cand.raw) p.raw = cand.raw; else if (cand._raw && typeof cand._raw === 'object') { try { p.raw = JSON.stringify(cand._raw); } catch (e) { /* */ } } }
     if (!p || !p.jan || !janShapeOk(p.jan) || !p.name || (row.jan && p.jan !== row.jan)) {
       await env.DB.prepare('UPDATE pim_issues SET status=\'open\', resolution=NULL, resolved_at=NULL, resolved_by=NULL WHERE id=?').bind(id).run(); // ロックを戻す
       return json({ ok: false, reason: 'bad_candidate', message: 'JANか商品名が不正なため登録できません' }, 400);
