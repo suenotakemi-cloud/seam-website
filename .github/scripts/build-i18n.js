@@ -575,6 +575,7 @@ function build() {
     '/ginza-spa-journey', '/headspa-ginza', '/headspa-nagoya', '/headspa-osaka', '/salon-ginza', '/salon-sapporo', '/salon-osaka', '/salon-nagoya', '/salon-fukuoka', '/aujua-tokyo', '/kerastase-tokyo', '/tokio-tokyo', '/bykarte-tokyo', '/shu-uemura-tokyo', '/lashaddict-tokyo', '/sublimic-tokyo', '/shiseido-professional-tokyo', '/tsururincho-tokyo', '/system-professional-tokyo', '/milbon-tokyo',
     '/recruit',
     '/press',
+    '/developer',
     '/recruit-stylist-ginza',
     '/recruit-stylist-sapporo',
     '/recruit-stylist-osaka',
