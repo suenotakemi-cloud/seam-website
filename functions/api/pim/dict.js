@@ -100,7 +100,7 @@ export async function onRequestPost(context) {
       rs.forEach((r) => { const js = (r.results || []).map((x) => x.jan); changed += js.length; touched.push(...js); });
     }
     await logChanges(env, acct, touched, 'product', by); notifyWebhook(context, data.account, 'product', touched, by);
-    return json({ ok: true, changed });
+    return json({ ok: true, changed: new Set(touched).size }); // メーカーとブランドの両方を直した商品も 1 件と数える
   }
   return json({ ok: false, reason: 'bad_action' }, 400);
 }

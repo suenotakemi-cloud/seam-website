@@ -3,7 +3,8 @@
 //   POST /api/pim/review { jan, slot, review:'ok'|'retake'|null, note }   … 1枚に付ける
 //   POST /api/pim/review { items:[{jan,slot,review,note}] }                … まとめて（最大 200）
 //   写真を撮り直す（同じ番号に上げ直す）と review は自動で外れる（images.js）
-import { json, cleanJan, imageUrl, nowIso, userOf, logChanges } from './_lib.js';
+import { json, cleanJan, imageUrl, nowIso, userOf, logChanges, notifyWebhook, PUSH_PENDING_SQL } from './_lib.js';
+import { autoPush } from './_salonpro.js';
 
 export async function onRequestGet({ request, env, data }) {
   const acct = data.account.id;
@@ -40,7 +41,8 @@ async function dupPhotos(env, acct, origin) {
   return json({ ok: true, total: groups.length, groups });
 }
 
-export async function onRequestPost({ request, env, data }) {
+export async function onRequestPost(context) {
+  const { request, env, data } = context;
   const acct = data.account.id;
   const b = await request.json().catch(() => null);
   if (!b || typeof b !== 'object') return json({ ok: false, reason: 'bad_json' }, 400);
@@ -52,6 +54,7 @@ export async function onRequestPost({ request, env, data }) {
   //   OK を付けただけの商品は進めない（まとめて OK したときに、同じ写真を EC に送り直させないため）
   const prevRs = await env.DB.prepare("SELECT jan, slot, review FROM pim_images WHERE account_id=? AND review='retake'").bind(acct).all();
   const wasRetake = {}; (prevRs.results || []).forEach((r) => { wasRetake[r.jan + ':' + r.slot] = true; });
+  const okOf = [], okJans = new Set(); // OK を付けた商品（写真がすべて OK になったら、自動送信の設定なら SalonPro へ送る。要望 290）
   const flip = new Set(), flipOf = []; // 撮り直しの印が実際に変わった商品だけ（写真が変わっていて印を付けなかった行は数えない。数えると EC に変わっていない商品を伝えていた）
   for (const it of items) {
     const jan = cleanJan(it.jan || ''); const slot = parseInt(it.slot, 10);
@@ -63,15 +66,21 @@ export async function onRequestPost({ request, env, data }) {
     const ver = it.ver ? String(it.ver) : '';
     stmts.push(env.DB.prepare('UPDATE pim_images SET review=?, review_note=?, reviewed_by=?, reviewed_at=? WHERE account_id=? AND jan=? AND slot=?' + (ver ? ' AND COALESCE(ver, created_at)=?' : ''))
       .bind(review, review ? note : null, review ? (by || null) : null, review ? ts : null, acct, jan, slot, ...(ver ? [ver] : [])));
-    flipOf.push(flips ? jan : null);
+    flipOf.push(flips ? jan : null); okOf.push(review === 'ok' ? jan : null);
   }
   if (!stmts.length) return json({ ok: false, reason: 'no_items' }, 400);
   let updated = 0;
-  for (let i = 0; i < stmts.length; i += 50) { const rs = await env.DB.batch(stmts.slice(i, i + 50)); rs.forEach((r, k) => { const n = (r.meta && r.meta.changes) || 0; updated += n; if (n && flipOf[i + k]) flip.add(flipOf[i + k]); }); }
+  for (let i = 0; i < stmts.length; i += 50) { const rs = await env.DB.batch(stmts.slice(i, i + 50)); rs.forEach((r, k) => { const n = (r.meta && r.meta.changes) || 0; updated += n; if (n && flipOf[i + k]) flip.add(flipOf[i + k]); if (n && okOf[i + k]) okJans.add(okOf[i + k]); }); }
   const flipped = Array.from(flip);
   if (flipped.length) {
     for (let i = 0; i < flipped.length; i += 90) { const part = flipped.slice(i, i + 90); await env.DB.prepare('UPDATE pim_products SET updated_at=? WHERE account_id=? AND jan IN (' + part.map(() => '?').join(',') + ')').bind(ts, acct, ...part).run(); }
-    await logChanges(env, acct, flipped, 'image', by);
+    await logChanges(env, acct, flipped, 'image', by); notifyWebhook(context, data.account, 'image', flipped, by); // 公開できるかが変わったので、連携先にも知らせる
+  }
+  // OK で写真がすべて OK になり、まだ送っていない（写真が変わった）商品だけ自動で送る（送ったことのある同じ写真を送り直さない）
+  if (okJans.size && data.account.ec_auto) {
+    const ok = Array.from(okJans), go = [];
+    for (let i = 0; i < ok.length; i += 90) { const part = ok.slice(i, i + 90); const rs = await env.DB.prepare('SELECT p.jan FROM pim_products p WHERE p.account_id=? AND p.jan IN (' + part.map(() => '?').join(',') + ') AND ' + PUSH_PENDING_SQL).bind(acct, ...part).all(); (rs.results || []).forEach((r) => go.push(r.jan)); }
+    if (go.length) autoPush(context, data.account, go);
   }
   const stale = stmts.length - updated;
   return json({ ok: true, updated, stale, message: stale ? stale + ' 枚は写真が変わっていた（他の人が消した・並べ替えた・差し替えた）ため、印を付けませんでした。一覧を読み直しました' : undefined });

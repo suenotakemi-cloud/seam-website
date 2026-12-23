@@ -180,7 +180,14 @@ export async function pushJans(env, account, jans, by, budgetMs) {
     //   updated_at も控える: 送っている間に商品名・価格が直されたら、連携キー側の「未反映」（ec_synced_at）は進めない（直した内容が連携先に届くように）
     const snap = await env.DB.prepare('SELECT COALESCE(images_at, updated_at) AS img_at, updated_at, ec_jan, ec_push_at, ec_push_status FROM pim_products WHERE account_id=? AND jan=?').bind(acct, jan).first();
     const was = snap ? snap.img_at : null, wasUpd = snap ? snap.updated_at : null;
-    const rs = await env.DB.prepare('SELECT slot, key FROM pim_images WHERE account_id=? AND jan=? ORDER BY slot').bind(acct, jan).all();
+    const rs = await env.DB.prepare('SELECT slot, key, review FROM pim_images WHERE account_id=? AND jan=? ORDER BY slot').bind(acct, jan).all();
+    // 検品で「OK」になっていない写真（未検品・撮り直し）がある商品は送らない（要望 290）。検品で OK にすると送信待ちに入る
+    const notOk = (rs.results || []).filter((x) => x.review !== 'ok');
+    if (notOk.length) {
+      const retake = notOk.some((x) => x.review === 'retake');
+      out.push({ jan, ok: false, skipped: true, code: retake ? 'retake' : 'unreviewed', message: retake ? '撮り直しの写真があるため送っていません（撮り直して検品で OK にすると送れます）' : '検品で OK になっていない写真が ' + notOk.length + ' 枚あるため送っていません（PC の「検品」タブで OK にすると送れます）' });
+      continue;
+    }
     let r;
     try { r = await pushOne(env, account, jan, rs.results || [], snap && snap.ec_jan, snap && snap.ec_push_status === 'ok' ? snap.ec_push_at : null); }
     catch (e) { r = { jan, ok: false, status: 0, code: 'read_error', message: '写真の読み出しに失敗しました（' + String((e && e.message) || e).slice(0, 80) + '）。もう一度送ってください' }; } // 1 件の読み出しの失敗で、残りの商品の送信まで止めない
