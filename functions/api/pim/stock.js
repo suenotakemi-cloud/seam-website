@@ -100,8 +100,8 @@ export async function onRequestPost(context) {
       for (const x of (rs.results || [])) known.add(x.jan);
     }
     const keep = items.filter((i) => i.jan && known.has(i.jan));
-    for (let i = 0; i < keep.length; i += 100) {
-      await env.DB.batch(keep.slice(i, i + 100).map((r) => env.DB.prepare('INSERT INTO pim_stock(account_id, batch, jan, location, qty, allocated, exported_on, row_no) VALUES(?,?,?,?,?,?,?,?)').bind(acct, batch, r.jan, r.location, r.qty, r.allocated, r.exported_on, r.row_no)));
+    for (let i = 0; i < keep.length; i += 50) {
+      await env.DB.batch(keep.slice(i, i + 50).map((r) => env.DB.prepare('INSERT INTO pim_stock(account_id, batch, jan, location, qty, allocated, exported_on, row_no) VALUES(?,?,?,?,?,?,?,?)').bind(acct, batch, r.jan, r.location, r.qty, r.allocated, r.exported_on, r.row_no)));
     }
     // 合わなかった行の例（画面で「どの行が合わなかったか」を見せる。画面は先頭 100 件を残すので、1 回に 100 件まで返す）
     const samples = [];

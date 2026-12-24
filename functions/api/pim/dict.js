@@ -54,7 +54,7 @@ export async function onRequestPost(context) {
     return json({ ok: true, suggestions: out.slice(0, 300) });
   }
   if (action === 'set' || action === 'bulk') {
-    const rows = (action === 'bulk' ? (Array.isArray(b.rows) ? b.rows : []) : [b]).slice(0, 500)
+    const rows = (action === 'bulk' ? (Array.isArray(b.rows) ? b.rows : []) : [b]).slice(0, 500).filter((r) => r && typeof r === 'object')
       .map((r) => ({ kind: String(r.kind || ''), src: clean(r.src), dst: clean(r.dst) }))
       .filter((r) => KINDS.indexOf(r.kind) >= 0 && r.src && r.dst && r.src !== r.dst);
     if (!rows.length) return json({ ok: false, reason: 'no_rows', message: '種類（メーカー/ブランド/カテゴリ）・届く表記・揃える表記 を入れてください（同じ表記どうしは登録できません）' }, 400);

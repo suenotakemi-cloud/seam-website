@@ -48,7 +48,7 @@ export async function onRequestPost(context) {
   if (!b || typeof b !== 'object') return json({ ok: false, reason: 'bad_json' }, 400);
   const by = userOf(request);
   const ts = nowIso();
-  const items = Array.isArray(b.items) ? b.items.slice(0, 200) : [b];
+  const items = (Array.isArray(b.items) ? b.items.slice(0, 200) : [b]).filter((x) => x && typeof x === 'object'); // null の行で止まらない
   const stmts = [];
   // 「撮り直し」を付けた・外した商品は、公開できるかどうかが変わる → 商品の updated_at を進めて、EC 側の差分取得（since・ack・変更履歴）に載せる
   //   OK を付けただけの商品は進めない（まとめて OK したときに、同じ写真を EC に送り直させないため）

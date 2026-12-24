@@ -988,7 +988,7 @@
     try { raw = p.raw ? (typeof p.raw === 'string' ? JSON.parse(p.raw) : p.raw) : null; } catch (e) { raw = null; }
     var keys = raw ? Object.keys(raw) : [];
     if (!keys.length) { card.hidden = true; $('rawTbl').innerHTML = ''; return; }
-    card.hidden = false; $('rawCount').textContent = keys.length + '項目（' + (p.source ? esc(p.source) + '・' : '') + '取り込み時のまま）';
+    card.hidden = false; $('rawCount').textContent = keys.length + '項目（' + (p.source ? p.source + '・' : '') + '取り込み時のまま）';
     $('rawTbl').innerHTML = keys.map(function (k) { var v = raw[k] == null ? '' : String(raw[k]).replace(/<b>/gi, ' '); return '<tr' + (v === '' ? ' class="empty"' : '') + '><th>' + esc(k) + '</th><td>' + (v === '' ? '—' : esc(v)) + '</td></tr>'; }).join('');
     var ci = window.PhotoGuide ? PhotoGuide.catInfo(p) : null, kind = ci ? ci.shape : null;
     $('kindNote').innerHTML = kind ? '撮り方: <b>' + esc(kind.icon + ' ' + kind.label) + '</b>（1枚目＝' + esc(kind.slots[0][0]) + '）。まず読ませるもの: <b>' + esc(ci.read) + '</b>' + (ci.note ? '。' + esc(ci.note) : '') + ' <a href="./photo-guide.html#k-' + kind.key + '" target="_blank" rel="noopener">📖 ガイド</a>' : '';
