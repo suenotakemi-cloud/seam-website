@@ -77,11 +77,13 @@ export async function onRequestPost(context) {
     await logChanges(env, acct, flipped, 'image', by); notifyWebhook(context, data.account, 'image', flipped, by); // 公開できるかが変わったので、連携先にも知らせる
   }
   // OK で写真がすべて OK になり、まだ送っていない（写真が変わった）商品だけ自動で送る（送ったことのある同じ写真を送り直さない）
+  let autoN = 0;
   if (okJans.size && data.account.ec_auto) {
     const ok = Array.from(okJans), go = [];
     for (let i = 0; i < ok.length; i += 90) { const part = ok.slice(i, i + 90); const rs = await env.DB.prepare('SELECT p.jan FROM pim_products p WHERE p.account_id=? AND p.jan IN (' + part.map(() => '?').join(',') + ') AND ' + PUSH_PENDING_SQL).bind(acct, ...part).all(); (rs.results || []).forEach((r) => go.push(r.jan)); }
     if (go.length) autoPush(context, data.account, go);
+    autoN = go.length;
   }
   const stale = stmts.length - updated;
-  return json({ ok: true, updated, stale, message: stale ? stale + ' 枚は写真が変わっていた（他の人が消した・並べ替えた・差し替えた）ため、印を付けませんでした。一覧を読み直しました' : undefined });
+  return json({ ok: true, updated, stale, auto_push: autoN, message: stale ? stale + ' 枚は写真が変わっていた（他の人が消した・並べ替えた・差し替えた）ため、印を付けませんでした。一覧を読み直しました' : undefined });
 }

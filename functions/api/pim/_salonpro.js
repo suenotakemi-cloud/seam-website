@@ -237,7 +237,7 @@ export const AUTO_SETTLE_MS = 3000;
 export function autoPush(context, account, jans) {
   try {
     if (!account || !account.ec_auto || !ecKeyOk(account.ec_key)) return;
-    const list = Array.from(new Set((jans || []).filter(Boolean))).slice(0, 20);
+    const list = Array.from(new Set((jans || []).filter(Boolean))).slice(0, 300); // 検品でまとめて OK にしたときは数十件になる（前は 20 件で切って、残りは誰も送らなかった）
     if (!list.length) return;
     // 連写・送信待ちの一斉送信で、同じ商品の送信が重なると古い枚数が後から届いて上書きすることがある。
     //   少し待って、その間にまた写真が変わっていたら送らない（後の変更の自動送信が最新をまとめて送る）
@@ -248,7 +248,16 @@ export function autoPush(context, account, jans) {
       await new Promise((r) => setTimeout(r, AUTO_SETTLE_MS));
       const still = [];
       for (const j of list) { const r = await env.DB.prepare('SELECT COALESCE(images_at, updated_at) AS img_at FROM pim_products WHERE account_id=? AND jan=?').bind(account.id, j).first(); if (r && r.img_at === snap[j]) still.push(j); }
-      return still.length ? pushJans(env, account, still, 'auto', 15000) : []; // 応答後の処理は 30 秒ほどで打ち切られるので、その手前で止める
+      // 応答後の処理は 30 秒ほどで打ち切られるので、20 件ずつ送って、その手前で止める（残りは「送信待ち」に残り、次の送信で送る）
+      const out = [], t0 = Date.now(), BUDGET = 22000;
+      for (let i = 0; i < still.length; i += 20) {
+        const left = BUDGET - (Date.now() - t0);
+        if (left < 3000) break;
+        const r = await pushJans(env, account, still.slice(i, i + 20), 'auto', left);
+        out.push(...r);
+        if (r.some((x) => x && x.code === 'budget')) break;
+      }
+      return out;
     })().catch(() => []);
     if (context.waitUntil) context.waitUntil(run);
     return run;
