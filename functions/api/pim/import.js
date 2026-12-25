@@ -434,7 +434,9 @@ export async function onRequestPost(context) {
     if (imp.rolled_back_at) return json({ ok: false, reason: 'rolled_back', message: 'この取り込みは取り消されています' }, 409);
     const since = imp.ts || '';
     // 消すのは、いま保存したばかりの SalonPro の全件の取り込みでだけ（古い取り込みの番号で消すと、取り消しの期限を過ぎていて元に戻せない）
-    if (!/^SalonPro/.test(String(imp.source || '')) || !imp.ts || Date.now() - Date.parse(imp.ts) > 86400000) return json({ ok: false, reason: 'not_sync', message: '消せるのは、いま保存した SalonPro の「全件」の取り込みだけです。もう一度「全件」から取り込んでください' }, 409);
+    let full = false; try { full = !!(JSON.parse(imp.options || '{}') || {}).syncFull; } catch (e) { full = false; }
+    // 「前回からの差分」では消さない（差分の JAN だけを「SalonPro にある」とみなして、ほかを全部消してしまう）。全件の取り込みは画面が begin で印を付ける
+    if (!full || !/^SalonPro/.test(String(imp.source || '')) || !imp.ts || Date.now() - Date.parse(imp.ts) > 86400000) return json({ ok: false, reason: 'not_sync', message: '消せるのは、いま保存した SalonPro の「全件」の取り込みだけです。もう一度「全件」から取り込んでください' }, 409);
     if (action === 'prune_plan') {
       const keep = new Set((Array.isArray(b.keep) ? b.keep : []).map((j) => cleanJan(j)).filter(Boolean));
       if (!keep.size) return json({ ok: false, reason: 'no_keep', message: 'SalonPro の商品が 0 件のため、消すものを決められません' }, 400);

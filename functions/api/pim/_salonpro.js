@@ -180,6 +180,8 @@ export async function pushJans(env, account, jans, by, budgetMs) {
     //   updated_at も控える: 送っている間に商品名・価格が直されたら、連携キー側の「未反映」（ec_synced_at）は進めない（直した内容が連携先に届くように）
     const snap = await env.DB.prepare('SELECT COALESCE(images_at, updated_at) AS img_at, updated_at, ec_jan, ec_push_at, ec_push_status FROM pim_products WHERE account_id=? AND jan=?').bind(acct, jan).first();
     const was = snap ? snap.img_at : null, wasUpd = snap ? snap.updated_at : null;
+    // 自動送信は、もう同じ写真を送り終えた商品は送らない（検品の OK が 2 台から同時に届いたとき・手で送った直後に、同じ写真を二度送っていた）
+    if (by === 'auto' && snap && snap.ec_push_status === 'ok' && snap.ec_push_at && was && snap.ec_push_at >= was) { out.push({ jan, ok: true, skipped: true, code: 'already', message: '送信ずみ' }); continue; }
     const rs = await env.DB.prepare('SELECT slot, key, review FROM pim_images WHERE account_id=? AND jan=? ORDER BY slot').bind(acct, jan).all();
     // 検品で「OK」になっていない写真（未検品・撮り直し）がある商品は送らない（要望 290）。検品で OK にすると送信待ちに入る
     const notOk = (rs.results || []).filter((x) => x.review !== 'ok');
@@ -243,19 +245,29 @@ export function autoPush(context, account, jans) {
     //   少し待って、その間にまた写真が変わっていたら送らない（後の変更の自動送信が最新をまとめて送る）
     const env = context.env;
     const run = (async () => {
-      const snap = {};
-      for (const j of list) { const r = await env.DB.prepare('SELECT COALESCE(images_at, updated_at) AS img_at FROM pim_products WHERE account_id=? AND jan=?').bind(account.id, j).first(); snap[j] = r && r.img_at; }
+      const t0 = Date.now(), BUDGET = 25000; // 応答後の処理は 30 秒ほどで打ち切られるので、待ち時間も含めてその手前で止める
+      // 写真の日時は 90 件ずつまとめて読む（1 件ずつだと 300 件で数百回の問い合わせになり、送る時間が無くなっていた）
+      const imgAt = async () => {
+        const m = {};
+        for (let i = 0; i < list.length; i += 90) {
+          const part = list.slice(i, i + 90);
+          const rs = await env.DB.prepare('SELECT jan, COALESCE(images_at, updated_at) AS img_at FROM pim_products WHERE account_id=? AND jan IN (' + part.map(() => '?').join(',') + ')').bind(account.id, ...part).all();
+          (rs.results || []).forEach((r) => { m[r.jan] = r.img_at; });
+        }
+        return m;
+      };
+      const snap = await imgAt();
       await new Promise((r) => setTimeout(r, AUTO_SETTLE_MS));
-      const still = [];
-      for (const j of list) { const r = await env.DB.prepare('SELECT COALESCE(images_at, updated_at) AS img_at FROM pim_products WHERE account_id=? AND jan=?').bind(account.id, j).first(); if (r && r.img_at === snap[j]) still.push(j); }
-      // 応答後の処理は 30 秒ほどで打ち切られるので、20 件ずつ送って、その手前で止める（残りは「送信待ち」に残り、次の送信で送る）
-      const out = [], t0 = Date.now(), BUDGET = 22000;
+      const now = await imgAt();
+      const still = list.filter((j) => j in now && now[j] === snap[j]);
+      // 20 件ずつ送る（残りは「送信待ち」に残り、次の送信で送る）
+      const out = [];
       for (let i = 0; i < still.length; i += 20) {
         const left = BUDGET - (Date.now() - t0);
         if (left < 3000) break;
         const r = await pushJans(env, account, still.slice(i, i + 20), 'auto', left);
         out.push(...r);
-        if (r.some((x) => x && x.code === 'budget')) break;
+        if (r.some((x) => x && (x.code === 'budget' || x.code === 'stopped'))) break; // キーが通らない・呼びすぎ・SalonPro の不調で止まったら、次の 20 件も送らない（止まった相手に送り続けていた）
       }
       return out;
     })().catch(() => []);

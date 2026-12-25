@@ -916,7 +916,15 @@
     };
     reader.readAsArrayBuffer(file);
   }
-  $('sheetSel').addEventListener('change', function () { if (S.sheets) useRows(S.sheets[parseInt(this.value, 10)].rows); });
+  $('sheetSel').addEventListener('change', function () {
+    if (!S.sheets) return;
+    if (S.committing) { toast('保存中です。終わってから選んでください', true); return; }
+    // 別のシートは別のデータ。前のシートの「保存済み」・確認・記録を消す（保存済みのまま「確認する」が押せなかった）
+    S.committed = false; S.saveState = null; S.decisions = {}; S.fileDecisions = {}; S.dbExisting = {}; S.items = []; S.lastHeaderRow = null; S.lastMapping = null;
+    $('commitState').textContent = ''; $('commitLog').hidden = true; $('commitProg').hidden = true;
+    ['cardPrev', 'cardDup', 'cardCommit'].forEach(function (id) { $(id).hidden = true; });
+    useRows(S.sheets[parseInt(this.value, 10)].rows);
+  });
   function useRows(rows) {
     S.rows = rows;
     if (!rows.length) { toast('行がありません', true); return; }
@@ -1495,6 +1503,7 @@
     var imgRows = toSave.filter(function (p) { return p.images && p.images.length; }).length;
     return { toSave: toSave, issues: issues, skipped: skipped, invalid: invalid, unknown: unknown, imgRows: imgRows };
   }
+  function hashStr(t) { var h = 5381; for (var i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h.toString(36) + ':' + t.length; }
   function renderCommit() {
     var pl = plan();
     var upd = pl.toSave.filter(function (p) { return S.dbExisting[p.jan]; }).length;
@@ -1521,11 +1530,14 @@
     var isFill = impType() === 'fill';
     readMap();
     // 途中で失敗したあとにもう一度押したときは、同じ取り込みの続きから保存する（最初からやり直すと、保存済みの行が「先を越された」注意になり、注意も二重に積まれていた）
-    var sig = impType() + ':' + (S.file ? S.file.name + ':' + S.file.size + ':' + (S.file.lastModified || '') : '') + ':' + total + ':' + (pl.toSave[0] ? pl.toSave[0].jan : '') + ':' + (total ? pl.toSave[total - 1].jan : '');
+    // 続きから保存してよいかの目印。保存する中身（列合わせ・税区分・「直す」・選んだ行で変わる）も含める（件数と最初・最後の JAN だけだと、
+    //   止まったあとに列合わせを直しても「続きから」になり、保存済みの行は古い値のまま残っていた）
+    var sig = impType() + ':' + (S.file ? S.file.name + ':' + S.file.size + ':' + (S.file.lastModified || '') : '') + ':' + total + ':' + hashStr(JSON.stringify([pl.toSave, pl.issues.map(function (x) { return x.product || x; }), impType() === 'update' ? updFields() : []]));
     var R = S.saveState && S.saveState.sig === sig ? S.saveState : null;
+    if (S.saveState && !R && S.saveState.importId) L('※ 前に止まった保存とは中身が変わったので、続きからではなく最初から保存します');
     if (R) { importId = R.importId; done = R.done; ins = R.ins; upd = R.upd; conf = R.conf; filled = R.filled; unch = R.unch; unk = R.unk; unkJans = R.unkJans; conflictJ = R.conflictJ || []; L('取り込み #' + importId + ' の続き（' + (done + 1) + '件目から）を保存します'); }
     var saveFail = function (e) { if (importId) { S.saveState = { sig: sig, importId: importId, done: done, ins: ins, upd: upd, conf: conf, filled: filled, unch: unch, unk: unk, unkJans: unkJans, conflictJ: conflictJ }; L('※ もう一度「保存」を押すと、' + (done + 1) + '件目から続きを保存します'); } throw e; };
-    (R ? Promise.resolve({ ok: true, import_id: R.importId, resumed: true }) : api('import', { method: 'POST', body: { action: 'begin', filename: S.file.name, source: $('optSource').value.trim(), mapping: S.mapping, headers: S.headers, kind: impType(), total: S.items.length, options: { taxIncluded: $('optTax').value === '1', taxRate: rateVal(), fields: impType() === 'update' ? updFields() : [], fillNew: isFill && $('fillNew').checked } } }))
+    (R ? Promise.resolve({ ok: true, import_id: R.importId, resumed: true }) : api('import', { method: 'POST', body: { action: 'begin', filename: S.file.name, source: $('optSource').value.trim(), mapping: S.mapping, headers: S.headers, kind: impType(), total: S.items.length, options: { taxIncluded: $('optTax').value === '1', taxRate: rateVal(), fields: impType() === 'update' ? updFields() : [], fillNew: isFill && $('fillNew').checked, syncFull: !!(S.sync && !S.sync.diff) } } })) // syncFull … SalonPro の全件（サーバは全件の取り込みでだけ「SalonPro に無い商品を消す」を受け付ける）
       .then(function (j) {
         if (!j.ok) throw new Error(j.message || j.reason);
         importId = j.import_id; if (!j.resumed) L('取り込み #' + importId + ' 開始 … ' + total + '件を保存');
@@ -1578,7 +1590,7 @@
           if (at && (!S.sync.diff || !S.sync.since || mstTime(at) > mstTime(S.sync.since))) { api('master', { method: 'POST', body: { action: 'done', synced_at: at } }).then(function () { loadMaster(true); }).catch(function () { /* 次の差分が少し多くなるだけ */ }); L('SalonPro の更新日時 ' + at + ' までを取り込みました（次の「前回からの差分」はここから）'); }
           if (un.length) L('※ 保存しなかった行（登録できない・保留・先に登録されていた）' + un.length + ' 行は、次の「前回からの差分」にもう一度出ます');
         }
-        var pruneP = S.sync && !S.sync.diff && $('mstPrune').checked ? pruneMissing(importId, S.sync, L) : Promise.resolve();
+        var pruneP = S.sync && !S.sync.diff && impType() === 'normal' && $('mstPrune').checked ? pruneMissing(importId, S.sync, L) : Promise.resolve();
         toast('保存しました'); $('commitState').textContent = '保存済み';
         if (S.inboxId) { api('inbox', { method: 'POST', body: { action: 'done', id: S.inboxId, import_id: importId } }).catch(function () { /* */ }); S.inboxId = null; }
         loadHistory(); loadMakers(); boot();
@@ -1759,6 +1771,7 @@
   $('btnBulkRun').addEventListener('click', function () {
     var jans = selected(), f = $('bulkField').value; if (!jans.length) return;
     var v = f === 'tax_included' ? ($('bulkTax').value === '1') : $('bulkValue').value.trim();
+    if (f === 'tax_rate') { v = v.replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).replace(/[%％\s]/g, ''); if (!/^\d{1,2}$/.test(v) || +v > 30) { toast('税率は 0〜30 の数字で入れてください（例: 10）', true); return; } } // 全角の「１０」は送ると「項目を選んでください」になっていた
     if (f !== 'tax_included' && v === '' && f !== 'brand' && f !== 'category' && f !== 'unit') { toast('変更後の値を入れてください', true); return; }
     if (!confirm(jans.length + ' 件の「' + $('bulkField').selectedOptions[0].textContent + '」を「' + (f === 'tax_included' ? (v ? '税込' : '税抜') : v) + '」に変えますか？')) return;
     var set = {}; set[f] = v;
@@ -1828,7 +1841,7 @@
               n.saved++; imgs = res.images || imgs.concat([{ slot: res.slot, original_name: key, phash: w.phash }]);
               if (res.quality_warn) L('  ⚠ ' + jan + ' ' + res.slot + '枚目: ' + res.quality_warn);
             });
-          }).catch(function (e) { if (e && (e.auth || e.setup)) throw e; n.fail++; L('  NG ' + jan + ' ' + u.slice(0, 60) + ': ' + ((e && e.message) || e)); });
+          }).catch(function (e) { if (e && (e.auth || e.setup || e.staff)) throw e; n.fail++; L('  NG ' + jan + ' ' + u.slice(0, 60) + ': ' + ((e && e.message) || e)); });
         });
       });
       return chain.then(function () { return n; });
@@ -2023,7 +2036,7 @@
             if (r.ok) { saved++; keepConv(p, w, r); p.result = '保存 ' + Math.round(r.bytes / 1024) + 'KB' + (r.quality_warn ? '（注意: ' + r.quality_warn + '）' : ''); L('OK   ' + p.file.name + ' → ' + p.jan + ' ' + p.slot + '枚目  ' + p.convText); if (slots.indexOf(p.slot) < 0) imgs.push({ slot: p.slot, phash: w.phash }); }
             else { fail++; p.result = 'NG ' + (r.message || r.reason); L('NG   ' + p.file.name + ': ' + (r.message || r.reason)); }
           }); });
-        }).catch(function (e) { fail++; p.result = 'NG ' + ((e && e.message) || ''); L('NG   ' + p.file.name + ': ' + ((e && e.message) || e)); if (e && (e.auth || e.setup)) throw e; })
+        }).catch(function (e) { fail++; p.result = 'NG ' + ((e && e.message) || ''); L('NG   ' + p.file.name + ': ' + ((e && e.message) || e)); if (e && (e.auth || e.setup || e.staff)) throw e; }) // 担当者の PIN が切れたら止めて名前えらびを出す（残り全部を NG にしていた）
           .then(function () { done++; prog.firstElementChild.style.width = Math.round(done / ok.length * 100) + '%'; if (done % 10 === 0) renderImgPlan(); });
       });
     });
@@ -2503,14 +2516,15 @@
       var withImg = 0;
       $('srGridBox').innerHTML = j.products.map(function (p) {
         var im = (p.images || []).filter(function (i) { return i.slot === slot; })[0]; if (im) withImg++;
-        return '<div class="it' + (im && im.review === 'retake' ? ' rt' : '') + '" data-jan="' + esc(p.jan) + '"><div class="im">' + (im ? '<img src="' + esc(im.url) + '" alt="">' : '<div class="no">' + slot + '枚目なし</div>') + ($('srGrid').checked ? guide : '') + '</div>' +
+        return '<div class="it' + (im && im.review === 'retake' ? ' rt' : '') + '" data-jan="' + esc(p.jan) + '" data-ver="' + esc(im ? rvVer(im) : '') + '"><div class="im">' + (im ? '<img src="' + esc(im.url) + '" alt="">' : '<div class="no">' + slot + '枚目なし</div>') + ($('srGrid').checked ? guide : '') + '</div>' +
           '<div class="nm">' + esc(p.name) + '</div><div class="ac">' + (im ? '<button class="btn sm" data-sr="retake"' + (im.review === 'retake' ? ' disabled' : '') + '>' + (im.review === 'retake' ? '撮り直し中' : '撮り直しへ') + '</button><a class="btn sm" href="./index.html?jan=' + esc(p.jan) + '" target="_blank">開く</a>' : '<a class="btn sm" href="./index.html?jan=' + esc(p.jan) + '" target="_blank">撮る</a>') + '</div></div>';
       }).join('') || '<p class="muted">このブランドの商品がありません</p>';
       $('srCount').textContent = j.products.length + ' 商品（' + slot + '枚目あり ' + withImg + '）';
       Array.prototype.forEach.call($('srGridBox').querySelectorAll('[data-sr="retake"]'), function (b) {
         b.addEventListener('click', function () {
-          var jan = b.closest('.it').getAttribute('data-jan');
-          api('review', { method: 'POST', body: { jan: jan, slot: slot, review: 'retake', note: '位置ずれ（シリーズ並べ）' } }).then(function (r) { if (!r.ok) { toast(r.message || '失敗', true); return; } toast('撮り直しにしました'); renderSeries(); }).catch(handleErr);
+          var it = b.closest('.it'), jan = it.getAttribute('data-jan');
+          // 写真の版も送る（並べている間に消された・並べ替えられた写真のとき、番号のずれた別の写真に印を付けない）
+          api('review', { method: 'POST', body: { jan: jan, slot: slot, ver: it.getAttribute('data-ver') || undefined, review: 'retake', note: '位置ずれ（シリーズ並べ）' } }).then(function (r) { if (!r.ok) { toast(r.message || '失敗', true); return; } if (r.stale) { toast(r.message || '写真が変わっていたため、印を付けませんでした', true); renderSeries(); return; } toast('撮り直しにしました'); renderSeries(); }).catch(handleErr);
         });
       });
     }).catch(handleErr);
