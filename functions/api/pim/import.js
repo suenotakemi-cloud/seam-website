@@ -55,7 +55,7 @@ export async function commitProducts(context, account, by, b) {
       if (imp.rolled_back_at) return { ok: false, status: 409, reason: 'rolled_back', message: 'この取り込みは取り消されています。やり直す場合は、もう一度ファイルを選んでください' };
     }
     const ts = nowIso();
-    const raw = (Array.isArray(b.products) ? b.products : []).slice(0, 500);
+    const raw = (Array.isArray(b.products) ? b.products : []).filter((r) => r && typeof r === 'object').slice(0, 500); // null が混ざると 500 になっていた
     const ALLOWED_FIELDS = ['name', 'price', 'retail_price', 'cost_price', 'amount', 'maker', 'brand', 'category', 'description', 'sku'];
     const updFields = (Array.isArray(b.fields) ? b.fields : []).filter((f) => ALLOWED_FIELDS.indexOf(f) >= 0);
     if (raw.some((r) => r && r._mode === 'update') && !updFields.length) return { ok: false, status: 400, reason: 'no_fields', message: '更新取り込みでは、上書きする列を1つ以上選んでください' };
@@ -216,7 +216,7 @@ export async function commitProducts(context, account, by, b) {
       }
     }
     // 注意（未解決の重複）
-    const issues = (Array.isArray(b.issues) ? b.issues : []).slice(0, 500);
+    const issues = (Array.isArray(b.issues) ? b.issues : []).filter((r) => r && typeof r === 'object').slice(0, 500);
     // 同時取り込みで先を越されたものは、登録済み側を取り直して dup_db の注意にする
     if (conflictJans.length) {
       const cur = await loadExisting(conflictJans);
@@ -343,6 +343,8 @@ export async function onRequestPost(context) {
       const cur = await loadExisting(rows.map((r) => r.jan));
       const stmts = [], pageDel = [], pageRes = [], bumps = [], starts = [], pagePrunedImg = [];
       const done = (jan) => stmts.push(env.DB.prepare('DELETE FROM pim_import_backup WHERE import_id=? AND account_id=? AND jan=?').bind(importId, acct, jan));
+      // 読んだときのままのときだけ書き換える文。効かなかった（その間にスマホで写真が付いた・直された）商品は、あとで「あとで直された」として数える
+      const watch = [];
       for (const r of rows) {
         starts.push(stmts.length); // 1 商品ぶんの文の始まり（同じまとまりで送り、途中で分けない）
         const now = cur[r.jan];
@@ -353,9 +355,10 @@ export async function onRequestPost(context) {
           if (!now) { missing++; done(r.jan); continue; }
           if (now.image_count > 0) { keptWithImages++; done(r.jan); continue; }
           // 写真が 0 枚なので実体の削除は要らない（1 商品 5 回ずつ消しに行くと、大きな取り込みで D1 の回数上限に当たって途中で止まっていた）
-          stmts.push(env.DB.prepare('DELETE FROM pim_images WHERE account_id=? AND jan=?').bind(acct, r.jan));
-          stmts.push(env.DB.prepare('DELETE FROM pim_products WHERE account_id=? AND jan=?').bind(acct, r.jan));
-          stmts.push(env.DB.prepare('DELETE FROM pim_stock WHERE account_id=? AND jan=?').bind(acct, r.jan)); // 在庫の行も（消した商品の在庫が数に残らないように）
+          // 読んだときのままのときだけ消す（その間にスマホで最初の写真が付いた・直された商品を、写真ごと消していた）
+          watch.push({ i: stmts.length, jan: r.jan, kind: 'del' });
+          stmts.push(env.DB.prepare('DELETE FROM pim_products WHERE account_id=? AND jan=? AND updated_at=? AND image_count=0 AND NOT EXISTS (SELECT 1 FROM pim_images i WHERE i.account_id=? AND i.jan=?)').bind(acct, r.jan, now.updated_at, acct, r.jan));
+          stmts.push(env.DB.prepare('DELETE FROM pim_stock WHERE account_id=? AND jan=? AND NOT EXISTS (SELECT 1 FROM pim_products x WHERE x.account_id=? AND x.jan=?)').bind(acct, r.jan, acct, r.jan)); // 在庫の行も（消した商品の在庫が数に残らないように）
           deleted++; pageDel.push(r.jan);
         } else {
           let prev = null; try { prev = JSON.parse(r.before); } catch (e) { prev = null; }
@@ -382,7 +385,9 @@ export async function onRequestPost(context) {
           const cols = PRODUCT_COLS.filter((c) => c !== 'jan').concat(['raw', 'source', 'import_id']);
           const sets = cols.map((c) => c + '=?').join(', ') + ', updated_at=?, updated_by=?';
           const vals = cols.map((c) => (prev[c] == null ? null : prev[c])).concat([ts, by || null]);
-          stmts.push(env.DB.prepare('UPDATE pim_products SET ' + sets + ' WHERE account_id=? AND jan=?').bind(...vals, acct, r.jan));
+          // 読んだときのままのときだけ戻す（読んでから書くまでの間に、スマホや PC で直された内容を上書きしない）
+          if (now) watch.push({ i: stmts.length, jan: r.jan, kind: 'res' });
+          stmts.push(env.DB.prepare('UPDATE pim_products SET ' + sets + ' WHERE account_id=? AND jan=? AND updated_at IS ?').bind(...vals, acct, r.jan, now ? now.updated_at : null));
           restored++; pageRes.push(r.jan);
           // 戻した内容が前の取り込み P の書いたものなら、P の控えの番号をこの取り消しの記録まで進める（新しい順に取り消したとき、
           //   P の取り消しが、この取り消しを「あとで直された」と取り違えて戻さない、を防ぐ）。P の記録とこの取り込みの記録の間に
@@ -400,13 +405,24 @@ export async function onRequestPost(context) {
       //   商品だけあって在庫の行が戻らず、「あとで直された」と数えて控えを捨てていた
       starts.push(stmts.length);
       let buf = [];
+      const results = [];
+      const run = async (list) => { const rs = await env.DB.batch(list); results.push(...rs); };
       for (let g = 0; g < starts.length - 1; g++) {
         const grp = stmts.slice(starts[g], starts[g + 1]);
-        if (buf.length + grp.length > 50 && buf.length) { await env.DB.batch(buf); buf = []; }
-        if (grp.length > 50) { for (let i = 0; i < grp.length; i += 50) await env.DB.batch(grp.slice(i, i + 50)); continue; }
+        if (buf.length + grp.length > 50 && buf.length) { await run(buf); buf = []; }
+        if (grp.length > 50) { for (let i = 0; i < grp.length; i += 50) await run(grp.slice(i, i + 50)); continue; }
         buf.push(...grp);
       }
-      if (buf.length) await env.DB.batch(buf);
+      if (buf.length) await run(buf);
+      for (const w of watch) {
+        const res = results[w.i];
+        if (res && res.meta && res.meta.changes) continue;
+        // 効かなかった: 消す・戻すをやめた商品として数え直す（控えはもう片付けてある）
+        keptLater++;
+        if (w.kind === 'del') { deleted--; const k = pageDel.indexOf(w.jan); if (k >= 0) pageDel.splice(k, 1); }
+        else { restored--; const k = pageRes.indexOf(w.jan); if (k >= 0) pageRes.splice(k, 1); }
+        for (let k = bumps.length - 1; k >= 0; k--) if (bumps[k].jan === w.jan) bumps.splice(k, 1);
+      }
       // 削除済みのあいだに写真の実体を deleted/... へ写していたら（同じ JAN で登録し直して、また消したとき）、元の場所へ戻す
       for (const jan of pagePrunedImg) await copyBackDeleted(env, acct, jan, importId);
       delJans.push(...pageDel); resJans.push(...pageRes);

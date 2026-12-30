@@ -368,7 +368,7 @@ export function sanitizeProduct(p, opts) {
   const w = !!(opts && opts.asIs);
   const jan = cleanJan(p.jan);
   const taxIncluded = p.tax_included ? 1 : 0;
-  const taxRate = INT(p.tax_rate); const rate = taxRate == null ? 10 : taxRate;
+  const taxRate = INT(p.tax_rate); const rate = taxRate == null || taxRate < 0 || taxRate > 30 ? 10 : taxRate; // まとめて変更と同じく 0〜30%（-100 で 0 割り、1000 で税抜がでたらめになっていた）
   const price = INT(p.price);
   let ex = INT(p.price_ex), inc = INT(p.price_in);
   if (price != null && (ex == null || inc == null)) {

@@ -175,7 +175,8 @@ export async function pushJans(env, account, jans, by, budgetMs) {
   let serverErrs = 0;
   for (const jan of jans) {
     // 時間の上限を超えたら新しい商品には手を付けない（残りは送信待ちのまま。次の送信で続きから）
-    if (budgetMs && Date.now() - t0 > budgetMs) { out.push({ jan: null, ok: false, code: 'budget', message: '時間がかかっているので、残りは次の送信に回しました' }); break; }
+    // 自動送信は返事のあとに裏で動き、約 30 秒で打ち切られるので、残りが少ないときは次の商品を始めない（送っている途中で切られると、送れたかどうかが残らない）
+    if (budgetMs && Date.now() - t0 > budgetMs - (by === 'auto' && out.length > 0 ? 12000 : 0)) { out.push({ jan: null, ok: false, code: 'budget', message: '時間がかかっているので、残りは次の送信に回しました' }); break; }
     // 送る直前の「写真が変わった日時」を控えておく。送っている間に誰かが写真を足したら「送信ずみ」にしない（次の送信で最新が届く）
     //   updated_at も控える: 送っている間に商品名・価格が直されたら、連携キー側の「未反映」（ec_synced_at）は進めない（直した内容が連携先に届くように）
     const snap = await env.DB.prepare('SELECT COALESCE(images_at, updated_at) AS img_at, updated_at, ec_jan, ec_push_at, ec_push_status FROM pim_products WHERE account_id=? AND jan=?').bind(acct, jan).first();
@@ -264,7 +265,7 @@ export function autoPush(context, account, jans) {
       const out = [];
       for (let i = 0; i < still.length; i += 20) {
         const left = BUDGET - (Date.now() - t0);
-        if (left < 3000) break;
+        if (left < 15000) break;
         const r = await pushJans(env, account, still.slice(i, i + 20), 'auto', left);
         out.push(...r);
         if (r.some((x) => x && (x.code === 'budget' || x.code === 'stopped'))) break; // キーが通らない・呼びすぎ・SalonPro の不調で止まったら、次の 20 件も送らない（止まった相手に送り続けていた）

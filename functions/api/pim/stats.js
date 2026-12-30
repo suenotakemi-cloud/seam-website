@@ -43,7 +43,7 @@ export async function onRequestGet({ env, data }) {
     'SELECT COALESCE(created_by,\'(名前なし)\') AS user, SUM(CASE WHEN ' + DAY + '=? THEN 1 ELSE 0 END) AS today, COUNT(*) AS total, COUNT(DISTINCT jan) AS products FROM pim_images WHERE account_id=? GROUP BY user ORDER BY total DESC LIMIT 50'
   ).bind(today, acct).all();
   const byMaker = await env.DB.prepare(
-    'SELECT COALESCE(maker,\'\') AS maker, COUNT(*) AS products, SUM(CASE WHEN image_count>0 THEN 1 ELSE 0 END) AS with_images FROM pim_products WHERE account_id=? GROUP BY maker ORDER BY products DESC LIMIT 100'
+    'SELECT COALESCE(maker,\'\') AS maker, COUNT(*) AS products, SUM(CASE WHEN image_count>0 THEN 1 ELSE 0 END) AS with_images FROM pim_products WHERE account_id=? GROUP BY COALESCE(maker,\'\') ORDER BY products DESC LIMIT 100'
   ).bind(acct).all();
   // ペース: 直近 7 日で「写真が付いた商品」の数 ÷ 稼働日数
   const week = new Date(Date.parse(jstDay(Date.now() - 6 * 86400000) + 'T00:00:00Z') - JST).toISOString();

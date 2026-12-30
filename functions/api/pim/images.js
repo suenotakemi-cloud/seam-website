@@ -234,8 +234,11 @@ export async function onRequestDelete(context) {
   if (!target) return json({ ok: false, reason: 'not_found', message: 'その写真はもうありません（他の人が消しました）', images: await listImages(env, url.origin, acct, jan) }, 404);
   const seenVer = url.searchParams.get('ver');
   if (seenVer && verOf(target) !== seenVer) return json({ ok: false, reason: 'changed', message: '写真が変わっています（他の人が消した・並べ替えた）。最新の写真を出したので、消す写真をもう一度選んでください', images: await listImages(env, url.origin, acct, jan) }, 409);
+  // 先に台帳を「読んだときの写真のままなら」の条件で消す。2 台が同時に同じ写真を消すと、後の 1 台が、前の 1 台が詰めて入れた次の写真
+  //   （同じ枠に移った別の写真）の台帳と実体まで消していた
+  const del = await env.DB.prepare("DELETE FROM pim_images WHERE account_id=? AND jan=? AND slot=? AND COALESCE(NULLIF(ver, ''), created_at, '')=?").bind(acct, jan, slot, verOf(target)).run();
+  if (!(del.meta && del.meta.changes)) return json({ ok: false, reason: 'changed', message: '写真が変わっています（他の人が消した・並べ替えた）。最新の写真を出したので、消す写真をもう一度選んでください', images: await listImages(env, url.origin, acct, jan) }, 409);
   await blobDelete(env, imageKey(acct, jan, slot)); await blobDelete(env, thumbKey(acct, jan, slot)); // 実体が無くても台帳は消す
-  await env.DB.prepare('DELETE FROM pim_images WHERE account_id=? AND jan=? AND slot=?').bind(acct, jan, slot).run();
   // 消した写真を見本にしていたら、その見本も外す（別の写真を見本として出さない。次に撮るとき、見本にするか聞き直す）
   try { await env.DB.prepare('DELETE FROM pim_refs WHERE account_id=? AND jan=? AND src_slot=?').bind(acct, jan, slot).run(); } catch (e) { /* 表が無い古い DB */ }
   // 後ろを前に詰める（3枚目を消したら 4→3, 5→4）
