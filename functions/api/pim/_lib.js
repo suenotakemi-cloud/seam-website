@@ -53,6 +53,10 @@ export const R2_META = { httpMetadata: { contentType: 'image/webp', cacheControl
 //   読むときは R2 → D1 の順に探すので、後から R2 を足しても D1 に入った分はそのまま見える。
 const D1_BLOB_MAX = 1500000; // D1 の 1行 2MB 制限に収める
 export async function blobPut(env, key, buf) {
+  await keepDeletedBlob(env, key);
+  return rawBlobPut(env, key, buf);
+}
+async function rawBlobPut(env, key, buf) {
   if (hasR2(env)) return env.PRODUCT_IMAGES.put(key, buf, R2_META);
   if (buf.length > D1_BLOB_MAX) throw new Error('画像が大きすぎます（R2 未設定のため ' + Math.round(D1_BLOB_MAX / 1000) + 'KB まで）');
   const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength); // D1 の BLOB は ArrayBuffer で渡す
@@ -77,8 +81,55 @@ export async function blobGet(env, key) {
   return { body, etag: '"d1-' + String(row.created_at || '').replace(/[^0-9]/g, '') + '"', from: 'd1' };
 }
 export async function blobDelete(env, key) {
+  await keepDeletedBlob(env, key);
+  return rawBlobDelete(env, key);
+}
+async function rawBlobDelete(env, key) {
   if (hasR2(env)) { try { await env.PRODUCT_IMAGES.delete(key); } catch (e) { /* */ } }
   if (hasDb(env)) { try { await env.DB.prepare('DELETE FROM pim_blobs WHERE key=?').bind(key).run(); } catch (e) { /* */ } }
+}
+// 「削除済み」に移した商品の写真を守る（要望 289）。削除済みの商品の写真は products/<acct>/<jan>/<slot>.webp に残したままにしてあるので、
+//   同じ JAN で登録し直した商品がその枠に写真を入れる・消すときは、先に削除済み用の場所（deleted/<acct>/<削除済みの番号>/<slot>.webp）へ写してから進める
+export function deletedKey(acct, id, slot, thumb) { return 'deleted/' + acct + '/' + id + '/' + slot + (thumb ? '_s' : '') + '.webp'; }
+async function keepDeletedBlob(env, key) {
+  const m = /^products\/(\d{1,10})\/(\d{8,14})\/([1-5])(_s)?\.webp$/.exec(String(key || ''));
+  if (!m || !hasDb(env)) return;
+  const acct = parseInt(m[1], 10), jan = m[2], slot = parseInt(m[3], 10), thumb = !!m[4];
+  let rows = [];
+  try { rows = (await env.DB.prepare('SELECT id, images FROM pim_deleted WHERE account_id=? AND jan=? AND restored_at IS NULL AND image_count>0').bind(acct, jan).all()).results || []; } catch (e) { return; } // 表がまだ無い
+  for (const r of rows) {
+    let imgs = []; try { imgs = JSON.parse(r.images || '[]') || []; } catch (e) { imgs = []; }
+    let changed = false;
+    for (const im of imgs) {
+      if (!im || im.slot !== slot) continue;
+      const field = thumb ? 'thumb_key' : 'key';
+      if (im[field] !== key) continue;
+      const got = await blobGet(env, key);
+      const nk = deletedKey(acct, r.id, slot, thumb);
+      if (got) { const buf = new Uint8Array(await new Response(got.body).arrayBuffer()); await rawBlobPut(env, nk, buf); im[field] = nk; }
+      else im[field] = null; // 実体が無い（もう消えていた）
+      changed = true;
+    }
+    if (changed) await env.DB.prepare('UPDATE pim_deleted SET images=? WHERE id=?').bind(JSON.stringify(imgs), r.id).run();
+  }
+}
+// 削除済みから戻すとき、deleted/... へ写していた写真の実体を元の場所（products/<acct>/<jan>/<slot>.webp）へ戻す
+//   importId を渡せばその取り込みで移した分、id を渡せばその 1 件
+export async function copyBackDeleted(env, acct, jan, importId, id) {
+  const r = id
+    ? await env.DB.prepare('SELECT images FROM pim_deleted WHERE id=? AND account_id=?').bind(id, acct).first()
+    : await env.DB.prepare('SELECT images FROM pim_deleted WHERE account_id=? AND jan=? AND import_id=? ORDER BY id DESC LIMIT 1').bind(acct, jan, importId).first();
+  if (!r) return;
+  let imgs = []; try { imgs = JSON.parse(r.images || '[]') || []; } catch (e) { imgs = []; }
+  for (const im of imgs) {
+    if (!im) continue;
+    for (const [field, thumb] of [['key', false], ['thumb_key', true]]) {
+      const k = im[field];
+      if (!k || !/^deleted\//.test(k)) continue;
+      const got = await blobGet(env, k);
+      if (got) await rawBlobPut(env, thumb ? thumbKey(acct, jan, im.slot) : imageKey(acct, jan, im.slot), new Uint8Array(await new Response(got.body).arrayBuffer()));
+    }
+  }
 }
 export function imageStore(env) { return hasR2(env) ? 'r2' : 'd1'; }
 
@@ -232,6 +283,13 @@ export async function ensureSchema(env) {
     `CREATE INDEX IF NOT EXISTS idx_pim_issues_status ON pim_issues(account_id, status, ts)`,
     `CREATE INDEX IF NOT EXISTS idx_pim_issues_jan ON pim_issues(account_id, jan)`,
     `CREATE TABLE IF NOT EXISTS pim_blobs (key TEXT PRIMARY KEY, data BLOB NOT NULL, bytes INTEGER, created_at TEXT NOT NULL)`,
+    // 削除済みの商品（要望 289。SalonPro の「全件」の連携で SalonPro に無かった商品を消さずにここへ移す。写真の記録も残し、「戻す」で戻せる）
+    `CREATE TABLE IF NOT EXISTS pim_deleted (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL, jan TEXT NOT NULL, name TEXT, sku TEXT, maker TEXT, brand TEXT,
+      image_count INTEGER NOT NULL DEFAULT 0, reason TEXT, import_id INTEGER, deleted_at TEXT NOT NULL, deleted_by TEXT,
+      product TEXT, images TEXT, stock TEXT, restored_at TEXT, restored_by TEXT)`,
+    `CREATE INDEX IF NOT EXISTS idx_pim_deleted_acct ON pim_deleted(account_id, deleted_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_pim_deleted_jan ON pim_deleted(account_id, jan)`,
     // 倉庫の在庫実績（CSV を取り込むたびに、そのディーラーの分をまるごと置き換える。batch = どの取り込みの行か）
     `CREATE TABLE IF NOT EXISTS pim_stock (
       account_id INTEGER NOT NULL, batch TEXT NOT NULL, jan TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
@@ -310,7 +368,7 @@ export function sanitizeProduct(p, opts) {
   const w = !!(opts && opts.asIs);
   const jan = cleanJan(p.jan);
   const taxIncluded = p.tax_included ? 1 : 0;
-  const taxRate = INT(p.tax_rate); const rate = taxRate == null ? 10 : taxRate;
+  const taxRate = INT(p.tax_rate); const rate = taxRate == null || taxRate < 0 || taxRate > 30 ? 10 : taxRate; // まとめて変更と同じく 0〜30%（-100 で 0 割り、1000 で税抜がでたらめになっていた）
   const price = INT(p.price);
   let ex = INT(p.price_ex), inc = INT(p.price_in);
   if (price != null && (ex == null || inc == null)) {

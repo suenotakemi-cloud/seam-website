@@ -23,7 +23,7 @@
 //   ・同じファイル内で JAN が被る … ブラウザが検知。決めなければ登録せず pim_issues(kind=dup_file) に積む
 //   ・登録済みと JAN が被る     … 'check' で知らせる。決めなければ登録せず pim_issues(kind=dup_db) に積む
 //   いずれも画面で「どちらを残す」を選ぶと、そのときだけ保存される（issues.js）
-import { json, cleanJan, janShapeOk, sanitizeProduct, upsertStmt, nowIso, userOf, loadDict, applyDict, logChanges, notifyWebhook, PRODUCT_COLS, jstText, imageKey, blobDelete, SLOT_MAX } from './_lib.js';
+import { json, cleanJan, janShapeOk, sanitizeProduct, upsertStmt, nowIso, userOf, loadDict, applyDict, logChanges, notifyWebhook, PRODUCT_COLS, jstText, imageKey, thumbKey, blobDelete, copyBackDeleted, SLOT_MAX } from './_lib.js';
 
 // 注意に残す「登録済み」の写し。元 CSV の行（raw）が長くて 20000 字に収まらないときは raw を外す（途中で切ると読めなくなり、
 //   「届いた方で上書き」の確認（updated_at の比較）がいつまでも通らなくなる）
@@ -55,7 +55,7 @@ export async function commitProducts(context, account, by, b) {
       if (imp.rolled_back_at) return { ok: false, status: 409, reason: 'rolled_back', message: 'この取り込みは取り消されています。やり直す場合は、もう一度ファイルを選んでください' };
     }
     const ts = nowIso();
-    const raw = (Array.isArray(b.products) ? b.products : []).slice(0, 500);
+    const raw = (Array.isArray(b.products) ? b.products : []).filter((r) => r && typeof r === 'object').slice(0, 500); // null が混ざると 500 になっていた
     const ALLOWED_FIELDS = ['name', 'price', 'retail_price', 'cost_price', 'amount', 'maker', 'brand', 'category', 'description', 'sku'];
     const updFields = (Array.isArray(b.fields) ? b.fields : []).filter((f) => ALLOWED_FIELDS.indexOf(f) >= 0);
     if (raw.some((r) => r && r._mode === 'update') && !updFields.length) return { ok: false, status: 400, reason: 'no_fields', message: '更新取り込みでは、上書きする列を1つ以上選んでください' };
@@ -216,7 +216,7 @@ export async function commitProducts(context, account, by, b) {
       }
     }
     // 注意（未解決の重複）
-    const issues = (Array.isArray(b.issues) ? b.issues : []).slice(0, 500);
+    const issues = (Array.isArray(b.issues) ? b.issues : []).filter((r) => r && typeof r === 'object').slice(0, 500);
     // 同時取り込みで先を越されたものは、登録済み側を取り直して dup_db の注意にする
     if (conflictJans.length) {
       const cur = await loadExisting(conflictJans);
@@ -341,8 +341,10 @@ export async function onRequestPost(context) {
       const rows = rs.results || [];
       if (!rows.length) break;
       const cur = await loadExisting(rows.map((r) => r.jan));
-      const stmts = [], pageDel = [], pageRes = [], bumps = [], starts = [];
+      const stmts = [], pageDel = [], pageRes = [], bumps = [], starts = [], pagePrunedImg = [];
       const done = (jan) => stmts.push(env.DB.prepare('DELETE FROM pim_import_backup WHERE import_id=? AND account_id=? AND jan=?').bind(importId, acct, jan));
+      // 読んだときのままのときだけ書き換える文。効かなかった（その間にスマホで写真が付いた・直された）商品は、あとで「あとで直された」として数える
+      const watch = [];
       for (const r of rows) {
         starts.push(stmts.length); // 1 商品ぶんの文の始まり（同じまとまりで送り、途中で分けない）
         const now = cur[r.jan];
@@ -353,9 +355,10 @@ export async function onRequestPost(context) {
           if (!now) { missing++; done(r.jan); continue; }
           if (now.image_count > 0) { keptWithImages++; done(r.jan); continue; }
           // 写真が 0 枚なので実体の削除は要らない（1 商品 5 回ずつ消しに行くと、大きな取り込みで D1 の回数上限に当たって途中で止まっていた）
-          stmts.push(env.DB.prepare('DELETE FROM pim_images WHERE account_id=? AND jan=?').bind(acct, r.jan));
-          stmts.push(env.DB.prepare('DELETE FROM pim_products WHERE account_id=? AND jan=?').bind(acct, r.jan));
-          stmts.push(env.DB.prepare('DELETE FROM pim_stock WHERE account_id=? AND jan=?').bind(acct, r.jan)); // 在庫の行も（消した商品の在庫が数に残らないように）
+          // 読んだときのままのときだけ消す（その間にスマホで最初の写真が付いた・直された商品を、写真ごと消していた）
+          watch.push({ i: stmts.length, jan: r.jan, kind: 'del' });
+          stmts.push(env.DB.prepare('DELETE FROM pim_products WHERE account_id=? AND jan=? AND updated_at=? AND image_count=0 AND NOT EXISTS (SELECT 1 FROM pim_images i WHERE i.account_id=? AND i.jan=?)').bind(acct, r.jan, now.updated_at, acct, r.jan));
+          stmts.push(env.DB.prepare('DELETE FROM pim_stock WHERE account_id=? AND jan=? AND NOT EXISTS (SELECT 1 FROM pim_products x WHERE x.account_id=? AND x.jan=?)').bind(acct, r.jan, acct, r.jan)); // 在庫の行も（消した商品の在庫が数に残らないように）
           deleted++; pageDel.push(r.jan);
         } else {
           let prev = null; try { prev = JSON.parse(r.before); } catch (e) { prev = null; }
@@ -370,12 +373,21 @@ export async function onRequestPost(context) {
               const sc = Object.keys(st).filter((c) => /^[a-z][a-z0-9_]*$/.test(c));
               if (sc.length) stmts.push(env.DB.prepare('INSERT INTO pim_stock(' + sc.join(',') + ') VALUES(' + sc.map(() => '?').join(',') + ')').bind(...sc.map((c) => (st[c] == null ? null : st[c]))));
             }
+            // 写真の記録も戻す（12/30 から写真のある商品も「削除済み」に移すため）。実体は products/... に残してある
+            for (const im of (Array.isArray(prev._images) ? prev._images : [])) {
+              const ic = Object.keys(im).filter((c) => /^[a-z][a-z0-9_]*$/.test(c) && c !== 'thumb_key');
+              if (ic.length) stmts.push(env.DB.prepare('INSERT OR IGNORE INTO pim_images(' + ic.join(',') + ') VALUES(' + ic.map(() => '?').join(',') + ')').bind(...ic.map((c) => (im[c] == null ? null : im[c]))));
+            }
+            stmts.push(env.DB.prepare('UPDATE pim_deleted SET restored_at=?, restored_by=? WHERE account_id=? AND jan=? AND import_id=? AND restored_at IS NULL').bind(ts, by || null, acct, r.jan, importId));
+            if (prev._images && prev._images.length) pagePrunedImg.push(r.jan);
             restored++; pageRes.push(r.jan); done(r.jan); continue;
           }
           const cols = PRODUCT_COLS.filter((c) => c !== 'jan').concat(['raw', 'source', 'import_id']);
           const sets = cols.map((c) => c + '=?').join(', ') + ', updated_at=?, updated_by=?';
           const vals = cols.map((c) => (prev[c] == null ? null : prev[c])).concat([ts, by || null]);
-          stmts.push(env.DB.prepare('UPDATE pim_products SET ' + sets + ' WHERE account_id=? AND jan=?').bind(...vals, acct, r.jan));
+          // 読んだときのままのときだけ戻す（読んでから書くまでの間に、スマホや PC で直された内容を上書きしない）
+          if (now) watch.push({ i: stmts.length, jan: r.jan, kind: 'res' });
+          stmts.push(env.DB.prepare('UPDATE pim_products SET ' + sets + ' WHERE account_id=? AND jan=? AND updated_at IS ?').bind(...vals, acct, r.jan, now ? now.updated_at : null));
           restored++; pageRes.push(r.jan);
           // 戻した内容が前の取り込み P の書いたものなら、P の控えの番号をこの取り消しの記録まで進める（新しい順に取り消したとき、
           //   P の取り消しが、この取り消しを「あとで直された」と取り違えて戻さない、を防ぐ）。P の記録とこの取り込みの記録の間に
@@ -393,13 +405,26 @@ export async function onRequestPost(context) {
       //   商品だけあって在庫の行が戻らず、「あとで直された」と数えて控えを捨てていた
       starts.push(stmts.length);
       let buf = [];
+      const results = [];
+      const run = async (list) => { const rs = await env.DB.batch(list); results.push(...rs); };
       for (let g = 0; g < starts.length - 1; g++) {
         const grp = stmts.slice(starts[g], starts[g + 1]);
-        if (buf.length + grp.length > 50 && buf.length) { await env.DB.batch(buf); buf = []; }
-        if (grp.length > 50) { for (let i = 0; i < grp.length; i += 50) await env.DB.batch(grp.slice(i, i + 50)); continue; }
+        if (buf.length + grp.length > 50 && buf.length) { await run(buf); buf = []; }
+        if (grp.length > 50) { for (let i = 0; i < grp.length; i += 50) await run(grp.slice(i, i + 50)); continue; }
         buf.push(...grp);
       }
-      if (buf.length) await env.DB.batch(buf);
+      if (buf.length) await run(buf);
+      for (const w of watch) {
+        const res = results[w.i];
+        if (res && res.meta && res.meta.changes) continue;
+        // 効かなかった: 消す・戻すをやめた商品として数え直す（控えはもう片付けてある）
+        keptLater++;
+        if (w.kind === 'del') { deleted--; const k = pageDel.indexOf(w.jan); if (k >= 0) pageDel.splice(k, 1); }
+        else { restored--; const k = pageRes.indexOf(w.jan); if (k >= 0) pageRes.splice(k, 1); }
+        for (let k = bumps.length - 1; k >= 0; k--) if (bumps[k].jan === w.jan) bumps.splice(k, 1);
+      }
+      // 削除済みのあいだに写真の実体を deleted/... へ写していたら（同じ JAN で登録し直して、また消したとき）、元の場所へ戻す
+      for (const jan of pagePrunedImg) await copyBackDeleted(env, acct, jan, importId);
       delJans.push(...pageDel); resJans.push(...pageRes);
       const bst = bumps.map((x) => env.DB.prepare("UPDATE pim_import_backup SET chg_id=(SELECT MAX(c.id) FROM pim_changes c WHERE c.account_id=?1 AND c.jan=?2 AND c.kind='product' AND c.ts=?3) WHERE import_id<>?4 AND account_id=?1 AND jan=?2 AND chg_id IS NOT NULL AND chg_id<?5 AND NOT EXISTS (SELECT 1 FROM pim_changes c2 WHERE c2.account_id=?1 AND c2.jan=?2 AND c2.kind IN ('product','delete') AND c2.id>pim_import_backup.chg_id AND c2.id<?5)")
         .bind(acct, x.jan, logTs || '', importId, x.mine));
@@ -422,65 +447,76 @@ export async function onRequestPost(context) {
     return json({ ok: true, import_id: importId, deleted, restored, kept_with_images: keptWithImages, kept_later: keptLater, missing, resync });
   }
 
-  // SalonPro の「全件」の連携で、SalonPro の商品マスタに無い商品を消す（要望 289。画面で「SalonPro に無い商品を消す」に印を付けたときだけ）
-  //   'prune_plan' { import_id, keep:[SalonPro にある JAN] } → { delete:[{jan,name,sku,maker}], with_images, touched }  … 消す候補を出すだけ（何も変えない）
-  //   'prune'      { import_id, jans:[...] }                 → { deleted, skipped }                                   … 200 件ずつ消す
-  //   消すのは写真が 0 枚の商品だけ（撮影の成果を失わない）。取り込みを始めた後に直された商品も消さない。
-  //   消す前の内容は pim_import_backup に残すので、取り込み履歴の「取り消す」で元に戻せる
+  // SalonPro の「全件」の連携で、SalonPro の商品マスタに無い商品を「削除済み」に移す（要望 289。画面で印を付けたときだけ）
+  //   'prune_plan' { import_id, keep:[SalonPro にある JAN] } → { delete:[{jan,name,sku,maker,image_count}], with_images, touched }  … 候補を出すだけ（何も変えない）
+  //   'prune'      { import_id, jans:[...] }                 → { deleted, skipped }                                                … 200 件ずつ移す
+  //   12/26 のご要望で、写真の有無で分けない（写真のある商品も移す）。消してしまわず pim_deleted に商品・写真・在庫の行を残すので、
+  //   「削除済みの商品」で履歴を追え、「戻す」で戻せる。写真の実体は消さない。取り込みを始めた後に直された商品は移さない。
+  //   移す前の内容は pim_import_backup にも残すので、取り込み履歴の「取り消す」でも元に戻せる
   if (action === 'prune_plan' || action === 'prune') {
     const importId = parseInt(b.import_id, 10) || 0;
     const imp = await env.DB.prepare('SELECT * FROM pim_imports WHERE id=? AND account_id=?').bind(importId, acct).first();
     if (!imp) return json({ ok: false, reason: 'not_found', message: '取り込みが見つかりません' }, 404);
     if (imp.rolled_back_at) return json({ ok: false, reason: 'rolled_back', message: 'この取り込みは取り消されています' }, 409);
     const since = imp.ts || '';
-    // 消すのは、いま保存したばかりの SalonPro の全件の取り込みでだけ（古い取り込みの番号で消すと、取り消しの期限を過ぎていて元に戻せない）
+    // 移すのは、いま保存したばかりの SalonPro の全件の取り込みでだけ（古い取り込みの番号で移すと、取り消しの期限を過ぎていて元に戻せない）
     let full = false; try { full = !!(JSON.parse(imp.options || '{}') || {}).syncFull; } catch (e) { full = false; }
-    // 「前回からの差分」では消さない（差分の JAN だけを「SalonPro にある」とみなして、ほかを全部消してしまう）。全件の取り込みは画面が begin で印を付ける
-    if (!full || !/^SalonPro/.test(String(imp.source || '')) || !imp.ts || Date.now() - Date.parse(imp.ts) > 86400000) return json({ ok: false, reason: 'not_sync', message: '消せるのは、いま保存した SalonPro の「全件」の取り込みだけです。もう一度「全件」から取り込んでください' }, 409);
+    // 「前回からの差分」では移さない（差分の JAN だけを「SalonPro にある」とみなして、ほかを全部移してしまう）。全件の取り込みは画面が begin で印を付ける
+    if (!full || !/^SalonPro/.test(String(imp.source || '')) || !imp.ts || Date.now() - Date.parse(imp.ts) > 86400000) return json({ ok: false, reason: 'not_sync', message: '削除済みに移せるのは、いま保存した SalonPro の「全件」の取り込みだけです。もう一度「全件」から取り込んでください' }, 409);
     if (action === 'prune_plan') {
       const keep = new Set((Array.isArray(b.keep) ? b.keep : []).map((j) => cleanJan(j)).filter(Boolean));
-      if (!keep.size) return json({ ok: false, reason: 'no_keep', message: 'SalonPro の商品が 0 件のため、消すものを決められません' }, 400);
+      if (!keep.size) return json({ ok: false, reason: 'no_keep', message: 'SalonPro の商品が 0 件のため、移すものを決められません' }, 400);
       const rs = await env.DB.prepare('SELECT jan, name, sku, maker, image_count, updated_at FROM pim_products WHERE account_id=? ORDER BY jan').bind(acct).all();
-      const all = rs.results || [], del = [], withImg = [];
-      let touched = 0;
+      const all = rs.results || [], del = [];
+      let touched = 0, withImg = 0;
       for (const r of all) {
         if (keep.has(r.jan)) continue;
-        if (r.image_count > 0) withImg.push({ jan: r.jan, name: r.name, sku: r.sku });
-        else if (String(r.updated_at || '') > since) touched++; // 取り込みを始めた後に誰かが直した・登録した商品は消さない
-        else del.push({ jan: r.jan, name: r.name, sku: r.sku, maker: r.maker });
+        if (String(r.updated_at || '') > since) { touched++; continue; } // 取り込みを始めた後に誰かが直した・登録した商品は移さない
+        del.push({ jan: r.jan, name: r.name, sku: r.sku, maker: r.maker, image_count: r.image_count || 0 });
+        if (r.image_count > 0) withImg++;
       }
-      return json({ ok: true, total: all.length, keep: keep.size, delete: del, with_images: withImg.length, with_images_list: withImg.slice(0, 50), touched });
+      return json({ ok: true, total: all.length, keep: keep.size, delete: del, with_images: withImg, touched });
     }
     const jans = Array.from(new Set((Array.isArray(b.jans) ? b.jans : []).map((j) => cleanJan(j)).filter(Boolean))).slice(0, 200);
     if (!jans.length) return json({ ok: true, deleted: 0, skipped: 0 });
     const cur = await loadExisting(jans);
-    const inBackup = new Set(), stockOf = {};
+    const inBackup = new Set(), stockOf = {}, imgsOf = {};
     for (let i = 0; i < jans.length; i += 90) {
       const part = jans.slice(i, i + 90), q = part.map(() => '?').join(',');
       const br = await env.DB.prepare('SELECT jan FROM pim_import_backup WHERE import_id=? AND account_id=? AND jan IN (' + q + ')').bind(importId, acct, ...part).all();
-      (br.results || []).forEach((r) => inBackup.add(r.jan)); // この取り込みで保存した商品（SalonPro にある）は消さない
+      (br.results || []).forEach((r) => inBackup.add(r.jan)); // この取り込みで保存した商品（SalonPro にある）は移さない
       const sr = await env.DB.prepare('SELECT * FROM pim_stock WHERE account_id=? AND jan IN (' + q + ')').bind(acct, ...part).all();
       (sr.results || []).forEach((r) => { (stockOf[r.jan] = stockOf[r.jan] || []).push(r); });
+      const ir = await env.DB.prepare('SELECT * FROM pim_images WHERE account_id=? AND jan IN (' + q + ') ORDER BY slot').bind(acct, ...part).all();
+      (ir.results || []).forEach((r) => { (imgsOf[r.jan] = imgsOf[r.jan] || []).push(r); });
     }
-    const stmts = [], who = [];
+    const ts = nowIso();
+    const stmts = [], who = [], PER = 5;
     let skipped = 0;
     for (const jan of jans) {
       const p = cur[jan];
-      if (!p || p.image_count > 0 || String(p.updated_at || '') > since || inBackup.has(jan)) { skipped++; continue; }
-      const before = JSON.stringify(Object.assign({}, p, { _pruned: 1, _stock: stockOf[jan] || [] }));
+      if (!p || String(p.updated_at || '') > since || inBackup.has(jan)) { skipped++; continue; }
+      const imgs = imgsOf[jan] || [];
+      const before = JSON.stringify(Object.assign({}, p, { _pruned: 1, _stock: stockOf[jan] || [], _images: imgs }));
+      const same = 'EXISTS (SELECT 1 FROM pim_products x WHERE x.account_id=? AND x.jan=? AND x.updated_at=?)'; // 読んだ後に写真が付いた・直された商品は移さない
+      const arch = imgs.map((im) => Object.assign({}, im, { thumb_key: im.has_thumb ? thumbKey(acct, jan, im.slot) : null }));
       stmts.push(env.DB.prepare('INSERT OR IGNORE INTO pim_import_backup(import_id, account_id, jan, before) VALUES(?,?,?,?)').bind(importId, acct, jan, before));
-      // 控えを残してから消す。読んだ後に写真が付いた・直された商品は消さない（updated_at と写真 0 枚で確かめる）
-      stmts.push(env.DB.prepare('DELETE FROM pim_products WHERE account_id=? AND jan=? AND image_count=0 AND updated_at=? AND NOT EXISTS (SELECT 1 FROM pim_images i WHERE i.account_id=? AND i.jan=?)').bind(acct, jan, p.updated_at, acct, jan));
+      stmts.push(env.DB.prepare('INSERT INTO pim_deleted(account_id, jan, name, sku, maker, brand, image_count, reason, import_id, deleted_at, deleted_by, product, images, stock) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ' + same)
+        .bind(acct, jan, p.name || null, p.sku || null, p.maker || null, p.brand || null, imgs.length, 'SalonPro に無い（全件の連携）', importId, ts, by || null,
+          JSON.stringify(p), JSON.stringify(arch), JSON.stringify(stockOf[jan] || []), acct, jan, p.updated_at));
+      stmts.push(env.DB.prepare('DELETE FROM pim_images WHERE account_id=? AND jan=? AND ' + same).bind(acct, jan, acct, jan, p.updated_at)); // 写真の実体（R2）は消さない
+      stmts.push(env.DB.prepare('DELETE FROM pim_products WHERE account_id=? AND jan=? AND updated_at=?').bind(acct, jan, p.updated_at));
       stmts.push(env.DB.prepare('DELETE FROM pim_stock WHERE account_id=? AND jan=? AND NOT EXISTS (SELECT 1 FROM pim_products x WHERE x.account_id=? AND x.jan=?)').bind(acct, jan, acct, jan));
       who.push(jan);
     }
     const deleted = [], kept = [];
-    for (let i = 0; i < stmts.length; i += 48) {
-      const rs = await env.DB.batch(stmts.slice(i, i + 48));
-      for (let k = 1; k < rs.length; k += 3) { const jan = who[(i + k - 1) / 3]; if (rs[k].meta && rs[k].meta.changes) deleted.push(jan); else kept.push(jan); }
+    const CH = PER * 9; // 1 商品ぶんの文を分けずに 45 文ずつ
+    for (let i = 0; i < stmts.length; i += CH) {
+      const rs = await env.DB.batch(stmts.slice(i, i + CH));
+      for (let k = 3; k < rs.length; k += PER) { const jan = who[(i + k - 3) / PER]; if (rs[k].meta && rs[k].meta.changes) deleted.push(jan); else kept.push(jan); }
     }
-    // 消せなかった（その間に変わった）商品の控えは外す（取り消しで「元に戻す」ものが無いので）
-    for (let i = 0; i < kept.length; i += 90) { const part = kept.slice(i, i + 90); await env.DB.prepare('DELETE FROM pim_import_backup WHERE import_id=? AND account_id=? AND jan IN (' + part.map(() => '?').join(',') + ') AND EXISTS (SELECT 1 FROM pim_products x WHERE x.account_id=pim_import_backup.account_id AND x.jan=pim_import_backup.jan)').bind(importId, acct, ...part).run(); } // 同時に押した別の消去が消した商品の控えは残す（外すと元に戻せない）
+    // 移せなかった（その間に変わった）商品の控えは外す（取り消しで「元に戻す」ものが無いので）
+    for (let i = 0; i < kept.length; i += 90) { const part = kept.slice(i, i + 90); await env.DB.prepare('DELETE FROM pim_import_backup WHERE import_id=? AND account_id=? AND jan IN (' + part.map(() => '?').join(',') + ') AND EXISTS (SELECT 1 FROM pim_products x WHERE x.account_id=pim_import_backup.account_id AND x.jan=pim_import_backup.jan)').bind(importId, acct, ...part).run(); } // 同時に押した別の消去が移した商品の控えは残す（外すと元に戻せない）
     if (deleted.length) {
       await logChanges(env, acct, deleted, 'delete', by);
       // 取り消しで「あとで直された」を見分けるため、控えに削除の記録の番号を付ける

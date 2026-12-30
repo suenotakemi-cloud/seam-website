@@ -199,6 +199,16 @@ CREATE INDEX IF NOT EXISTS idx_pim_changes_jan ON pim_changes(account_id, jan, i
 -- ▼ 画像の実体（R2 "PRODUCT_IMAGES" が未設定のときだけ使う暫定置き場。読みは R2 → ここ の順）
 CREATE TABLE IF NOT EXISTS pim_blobs (key TEXT PRIMARY KEY, data BLOB NOT NULL, bytes INTEGER, created_at TEXT NOT NULL);
 
+-- ▼ 削除済みの商品（要望 289）。SalonPro の「全件」の連携で SalonPro に無かった商品は、消さずにここへ移す。
+--   product / images / stock は移す前の行（JSON）。写真の実体は products/... に残し、同じ JAN の登録し直しで枠が使われるときに deleted/<account_id>/<id>/<slot>.webp へ写す
+--   restored_at が入っていれば「戻す」で戻した（または取り込みの取り消しで戻った）
+CREATE TABLE IF NOT EXISTS pim_deleted (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL, jan TEXT NOT NULL, name TEXT, sku TEXT, maker TEXT, brand TEXT,
+  image_count INTEGER NOT NULL DEFAULT 0, reason TEXT, import_id INTEGER, deleted_at TEXT NOT NULL, deleted_by TEXT,
+  product TEXT, images TEXT, stock TEXT, restored_at TEXT, restored_by TEXT);
+CREATE INDEX IF NOT EXISTS idx_pim_deleted_acct ON pim_deleted(account_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_pim_deleted_jan  ON pim_deleted(account_id, jan);
+
 -- 倉庫の在庫実績（2026-11 追加。PC「在庫」タブで CSV を取り込む）
 --   取り込むたびに、そのディーラーの分をまるごと置き換える。行は batch（どの取り込みか）付きで入れ、最後に pim_stock_meta.batch を切り替えてから古い batch を消す
 --   （途中で失敗しても、画面には前回の在庫が出たまま）。商品登録システムに登録済みの JAN の行だけを残す
