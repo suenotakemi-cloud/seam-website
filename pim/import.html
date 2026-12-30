@@ -179,9 +179,9 @@
         <b>SalonPro から取り込む</b>
         <button class="btn" id="btnMstDiff" disabled title="前回の連携のあとに SalonPro で変わった商品だけ">前回からの差分</button>
         <button class="btn" id="btnMstAll" disabled title="SalonPro の商品マスタをすべて">全件</button>
-        <label class="muted" title="「全件」のときだけ。保存のあと、SalonPro の商品マスタに無い商品を、件数を確かめてから消します"><input type="checkbox" id="mstPrune"> 全件のとき、SalonPro に無い商品を消す</label>
+        <label class="muted" title="「全件」のときだけ。保存のあと、SalonPro の商品マスタに無い商品を、件数を確かめてから「削除済みの商品」に移します（写真も記録も残り、あとで戻せます）"><input type="checkbox" id="mstPrune"> 全件のとき、SalonPro に無い商品を削除済みにする</label>
         <span class="muted" id="mstInfo"></span>
-        <p class="muted" style="flex-basis:100%;margin:6px 0 0">商品マスタの親は SalonPro です。押すと SalonPro の商品マスタを受け取り、下の 2〜5 の手順（いつもの取り込み）に入ります。登録済みの商品は最初から「届いた方で上書き」になっています。SalonPro の値は<b>そのまま</b>入れます（「500mL」を「500ml」にする・商品名の「5G」を内容量と読む・表記の辞書で揃える、などの自動の直しはしません）。中身を確かめてから「保存」を押してください。<br>「全件のとき、SalonPro に無い商品を消す」に印を付けて「全件」を押すと、保存のあとに、SalonPro の商品マスタに無い商品（SalonPro で削除した商品を含む）を消します。消す前に件数を出して確かめます。<b>写真がある商品は消しません</b>（要らなければ商品一覧で消してください）。消した商品は、取り込み履歴の「取り消す」で元に戻せます。</p>
+        <p class="muted" style="flex-basis:100%;margin:6px 0 0">商品マスタの親は SalonPro です。押すと SalonPro の商品マスタを受け取り、下の 2〜5 の手順（いつもの取り込み）に入ります。登録済みの商品は最初から「届いた方で上書き」になっています。SalonPro の値は<b>そのまま</b>入れます（「500mL」を「500ml」にする・商品名の「5G」を内容量と読む・表記の辞書で揃える、などの自動の直しはしません）。中身を確かめてから「保存」を押してください。<br>「全件のとき、SalonPro に無い商品を削除済みにする」に印を付けて「全件」を押すと、保存のあとに、SalonPro の商品マスタに無い商品（SalonPro で削除した商品を含む）を<b>「削除済み」に移します</b>。写真のある商品も移します。移す前に件数を出して確かめます。商品の内容・写真・在庫の記録は消えずに残り、「商品一覧」タブの「削除済みの商品」で見られ、「戻す」で戻せます（取り込み履歴の「取り消す」でもまとめて戻ります）。</p>
       </div>
     </div>
 
@@ -306,6 +306,19 @@
       </div>
       <div class="tbl" style="max-height:640px"><table id="prodTbl"><thead><tr><th></th><th>写真</th><th>商品コード</th><th>JAN</th><th>商品名</th><th>税抜</th><th>税込</th><th>内容量</th><th>メーカー</th><th>ブランド</th><th>公開</th><th>EC</th><th>更新</th><th>担当</th><th></th></tr></thead><tbody></tbody></table></div>
       <div class="row" style="margin-top:10px"><button class="btn sm" id="btnPrev">← 前</button><button class="btn sm" id="btnNext">次 →</button></div>
+    </div>
+    <!-- 削除済みの商品（要望 289）。SalonPro の全件の連携で SalonPro に無かった商品。商品・写真・在庫の記録が残っていて、戻せる -->
+    <div class="card" id="cardDeleted">
+      <div class="row" style="margin-bottom:8px">
+        <b>削除済みの商品</b>
+        <input type="search" id="delQ" placeholder="商品名・JAN・商品コードで検索">
+        <label class="muted"><input type="checkbox" id="delAll"> 戻したものも表示</label>
+        <button class="btn sm" id="btnDelLoad">表示する</button>
+        <span class="muted" id="delCount"></span>
+      </div>
+      <p class="muted" style="margin:0 0 8px">SalonPro の「全件」の連携で、SalonPro の商品マスタに無かった商品です（取り込みタブの「全件のとき、SalonPro に無い商品を削除済みにする」）。商品一覧・送信・書き出しからは外れていますが、商品の内容・写真・在庫の記録は残っています。「戻す」を押すと商品一覧に戻ります。同じ JAN の商品が登録し直されていたら、商品の内容は今のまま、写真だけ戻します。</p>
+      <div class="tbl" style="max-height:480px" id="delBox" hidden><table id="delTbl"><thead><tr><th>写真</th><th>商品コード</th><th>JAN</th><th>商品名</th><th>メーカー</th><th>削除済みにした日時</th><th>理由</th><th></th></tr></thead><tbody></tbody></table></div>
+      <div class="row" style="margin-top:10px" id="delPager" hidden><button class="btn sm" id="btnDelPrev">← 前</button><button class="btn sm" id="btnDelNext">次 →</button></div>
     </div>
   </section>
 
@@ -855,7 +868,7 @@
       if (my !== S.fileSeq) { $('mstInfo').textContent = '受け取っている間に別のファイルが開かれたため、SalonPro から受け取った分は開きませんでした。もう一度押してください'; return; }
       var prune = !diff && $('mstPrune').checked;
       if (readFile(file, null, { rowUpd: rowUpd, delUpd: delUpd, diff: !!diff, since: since, keep: keepJ, prune: prune }) === false) { $('mstInfo').textContent = '保存中だったため、受け取った分を開けませんでした。保存が終わってからもう一度押してください'; return; }
-      $('mstInfo').textContent = 'SalonPro から ' + rows.length + ' 件を受け取りました' + (deleted.length ? '。SalonPro で削除された商品 ' + deleted.length + ' 件は取り込みません（' + (prune ? '保存のあとに、写真が無いものは消します' : 'こちらの商品は消していません。要らなければ商品一覧で削除してください') + ': ' + deleted.filter(Boolean).slice(0, 10).join('、') + (deleted.length > 10 ? ' ほか' : '') + '）' : '') + '。下の手順で確かめて保存してください' + (prune ? '（保存のあとに、SalonPro に無い商品を消します。消す前に件数を確かめます）' : '');
+      $('mstInfo').textContent = 'SalonPro から ' + rows.length + ' 件を受け取りました' + (deleted.length ? '。SalonPro で削除された商品 ' + deleted.length + ' 件は取り込みません（' + (prune ? '保存のあとに、削除済みに移します' : 'こちらの商品はそのままです。要らなければ商品一覧で削除してください') + ': ' + deleted.filter(Boolean).slice(0, 10).join('、') + (deleted.length > 10 ? ' ほか' : '') + '）' : '') + '。下の手順で確かめて保存してください' + (prune ? '（保存のあとに、SalonPro に無い商品を削除済みに移します。移す前に件数を確かめます）' : '');
     }).catch(function (e) { if (e && (e.auth || e.setup || e.staff)) handleErr(e); else toast((e && e.message) || '受け取れませんでした', true); $('mstInfo').textContent = (e && e.message) || ''; }).then(function () { loadMaster(true); });
   }
   $('btnMstAll').addEventListener('click', function () { fetchMaster(false); });
@@ -1512,7 +1525,7 @@
     if (impType() === 'fill') {
       $('commitSummary').innerHTML = '<b>メーカーのデータ（空欄だけ埋める）</b>: 空欄を埋める対象 <b>' + upd + '</b>件（商品名・商品コードは変えない） ／ 新規追加 <b>' + (pl.toSave.length - upd) + '</b>件 ／ ベースに無いので登録しない <b>' + pl.unknown + '</b>件 ／ 注意へ積む <b>' + pl.issues.length + '</b>件 ／ 登録できない行 <b>' + pl.invalid + '</b>件' + imgNote;
     } else {
-      $('commitSummary').innerHTML = (impType() === 'update' ? '<b>更新取り込み</b>（' + updFieldsJa() + '）: ' : '') + '追加 <b>' + (pl.toSave.length - upd) + '</b>件 ／ 上書き <b>' + upd + '</b>件 ／ 注意へ積む <b>' + pl.issues.length + '</b>件（' + pl.skipped + '行は登録しない） ／ 登録できない行 <b>' + pl.invalid + '</b>件' + imgNote + (S.sync && !S.sync.diff && $('mstPrune').checked ? '<br><b>保存のあと、SalonPro に無い商品を消します</b>（写真が無い商品だけ。消す前に件数を出して確かめます）' : '');
+      $('commitSummary').innerHTML = (impType() === 'update' ? '<b>更新取り込み</b>（' + updFieldsJa() + '）: ' : '') + '追加 <b>' + (pl.toSave.length - upd) + '</b>件 ／ 上書き <b>' + upd + '</b>件 ／ 注意へ積む <b>' + pl.issues.length + '</b>件（' + pl.skipped + '行は登録しない） ／ 登録できない行 <b>' + pl.invalid + '</b>件' + imgNote + (S.sync && !S.sync.diff && $('mstPrune').checked ? '<br><b>保存のあと、SalonPro に無い商品を「削除済み」に移します</b>（写真のある商品も。移す前に件数を出して確かめます。写真も記録も残り、「削除済みの商品」から戻せます）' : '');
     }
     $('cardCommit').hidden = false;
     $('btnCommit').disabled = !!(S.committing || S.committed) || !(pl.toSave.length || pl.issues.length); // 保存中・保存済みは押せない（もう一度押すと、同じ行が「先に登録された」注意になって二重に積まれていた）
@@ -1606,33 +1619,32 @@
     var keep = {}; (sync.keep || []).forEach(function (j) { keep[j] = 1; });
     S.items.forEach(function (it) { if (it.product && it.product.jan) keep[it.product.jan] = 1; }); // 列合わせで選んだ JAN の列の値も
     var list = Object.keys(keep);
-    if (!list.length) { L('※ SalonPro の JAN が読めなかったため、SalonPro に無い商品は消していません'); return Promise.resolve(); }
+    if (!list.length) { L('※ SalonPro の JAN が読めなかったため、SalonPro に無い商品は削除済みにしていません'); return Promise.resolve(); }
     S.committing = true; // 消している間に別のファイルを開かない
     return api('import', { method: 'POST', body: { action: 'prune_plan', import_id: importId, keep: list } }).then(function (r) {
       if (!r.ok) throw new Error(r.message || r.reason);
-      if (r.with_images) L('※ SalonPro に無い商品のうち、写真がある ' + r.with_images + ' 件は消していません（要らなければ商品一覧で消してください）: ' + (r.with_images_list || []).slice(0, 20).map(function (p) { return p.jan + (p.name ? '「' + p.name + '」' : ''); }).join(' / ') + (r.with_images > 20 ? ' …ほか' : ''));
-      if (r.touched) L('※ SalonPro に無い商品のうち、取り込みの間に直された・登録された ' + r.touched + ' 件は消していません');
+      if (r.touched) L('※ SalonPro に無い商品のうち、取り込みの間に直された・登録された ' + r.touched + ' 件は削除済みにしていません');
       var del = r.delete || [];
-      if (!del.length) { L('SalonPro に無い商品で、消すものはありませんでした'); return; }
-      var ex = del.slice(0, 10).map(function (p) { return '・' + (p.sku ? p.sku + ' ' : '') + p.jan + ' ' + (p.name || ''); }).join('\n');
+      if (!del.length) { L('SalonPro に無い商品で、削除済みにするものはありませんでした'); return; }
+      var ex = del.slice(0, 10).map(function (p) { return '・' + (p.sku ? p.sku + ' ' : '') + p.jan + ' ' + (p.name || '') + (p.image_count ? '（写真 ' + p.image_count + ' 枚）' : ''); }).join('\n');
       var many = r.total && del.length > r.total * 0.3;
-      var msg = 'SalonPro の商品マスタに無い商品 ' + del.length + ' 件を、商品登録システムから消します（写真が無い商品だけ）。\n\n' + ex + (del.length > 10 ? '\n…ほか ' + (del.length - 10) + ' 件' : '') +
+      var msg = 'SalonPro の商品マスタに無い商品 ' + del.length + ' 件を「削除済み」に移します' + (r.with_images ? '（うち写真のある商品 ' + r.with_images + ' 件）' : '') + '。\n\n' + ex + (del.length > 10 ? '\n…ほか ' + (del.length - 10) + ' 件' : '') +
         (many ? '\n\n※ 登録済みの商品 ' + r.total + ' 件の ' + Math.round(del.length * 100 / r.total) + '% にあたります。SalonPro から全件を受け取れているか確かめてください。' : '') +
-        '\n\n消した商品は、取り込み履歴の「取り消す」で元に戻せます（ただし「取り消す」は、この取り込みで入れた・上書きした内容もまとめて取り込み前に戻します）。消しますか？';
-      if (!confirm(msg)) { L('SalonPro に無い商品 ' + del.length + ' 件は消しませんでした'); return; }
+        '\n\n商品一覧・送信・書き出しからは外れますが、商品の内容・写真・在庫の記録は残ります。「商品一覧」タブの「削除済みの商品」で見られ、「戻す」で 1 件ずつ戻せます（取り込み履歴の「取り消す」でもまとめて戻ります）。移しますか？';
+      if (!confirm(msg)) { L('SalonPro に無い商品 ' + del.length + ' 件は削除済みにしませんでした'); return; }
       var jans = del.map(function (p) { return p.jan; }), n = 0, skip = 0;
       var step = function (i) {
         if (i >= jans.length) return Promise.resolve();
         return api('import', { method: 'POST', body: { action: 'prune', import_id: importId, jans: jans.slice(i, i + 200) } }).then(function (x) {
           if (!x.ok) throw new Error(x.message || x.reason);
           n += x.deleted || 0; skip += x.skipped || 0;
-          L('SalonPro に無い商品を消しています… ' + n + ' / ' + jans.length + ' 件');
+          L('SalonPro に無い商品を削除済みに移しています… ' + n + ' / ' + jans.length + ' 件');
           return step(i + 200);
         });
       };
-      return step(0).then(function () { L('SalonPro に無い商品 ' + n + ' 件を消しました（取り込み履歴の「取り消す」で元に戻せます）' + (skip ? '／' + skip + ' 件は、その間に写真が付いた・直されたため消していません' : '')); toast('SalonPro に無い商品 ' + n + ' 件を消しました'); },
-        function (e) { L('SalonPro に無い商品を消す途中で止まりました（' + n + ' 件は消しました。取り込みの保存は済んでいます）: ' + ((e && e.message) || e)); throw e; });
-    }).catch(function (e) { L('SalonPro に無い商品の削除でエラー: ' + ((e && e.message) || e) + '（取り込みの保存は済んでいます）'); }).then(function () { S.committing = false; loadHistory(); boot(); });
+      return step(0).then(function () { L('SalonPro に無い商品 ' + n + ' 件を削除済みに移しました（「商品一覧」タブの「削除済みの商品」で見られ、戻せます）' + (skip ? '／' + skip + ' 件は、その間に写真が付いた・直されたため移していません' : '')); toast('SalonPro に無い商品 ' + n + ' 件を削除済みに移しました'); },
+        function (e) { L('SalonPro に無い商品を削除済みに移す途中で止まりました（' + n + ' 件は移しました。取り込みの保存は済んでいます）: ' + ((e && e.message) || e)); throw e; });
+    }).catch(function (e) { L('SalonPro に無い商品を削除済みに移すときにエラー: ' + ((e && e.message) || e) + '（取り込みの保存は済んでいます）'); }).then(function () { S.committing = false; loadHistory(); boot(); });
   }
   function loadHistory() {
     api('import').then(function (j) {
@@ -1763,6 +1775,37 @@
     }).catch(handleErr);
   }
   function selected() { return Array.prototype.map.call($('prodTbl').querySelectorAll('.sel:checked'), function (c) { return c.value; }); }
+  // 削除済みの商品（要望 289）
+  var delOff = 0, delSeq = 0, delTotal = 0;
+  function loadDeleted(off) {
+    delOff = Math.max(0, off || 0);
+    var seq = ++delSeq;
+    api('deleted?limit=50&offset=' + delOff + '&q=' + encodeURIComponent($('delQ').value.trim()) + ($('delAll').checked ? '&all=1' : '')).then(function (j) {
+      if (seq !== delSeq || !j.ok) return; // 続けて押したとき、遅れて届いた前の返事で上書きしない
+      delTotal = j.total || 0; $('delBox').hidden = false; $('delPager').hidden = !(j.total > 50);
+      $('delCount').textContent = j.total + ' 件' + (j.total > 50 ? '（' + (delOff + 1) + '〜' + Math.min(j.total, delOff + 50) + ' 件目）' : '');
+      $('delTbl').querySelector('tbody').innerHTML = j.items.map(function (d) {
+        return '<tr><td>' + (d.thumb ? '<img class="th" src="' + esc(d.thumb) + '" alt="" loading="lazy">' : '') + (d.image_count ? '<div class="muted">' + d.image_count + '枚</div>' : '') + '</td><td>' + esc(d.sku) + '</td><td>' + esc(d.jan) + '</td><td>' + esc(d.name) +
+          (d.exists_now && !d.restored_at ? '<div class="muted">同じ JAN の商品が登録されています</div>' : '') + '</td><td>' + esc(d.maker) + '</td><td>' + esc(C.jst(d.deleted_at, 0, 16)) + (d.deleted_by ? '<div class="muted">' + esc(d.deleted_by) + '</div>' : '') + '</td><td>' + esc(d.reason) + '</td><td>' +
+          (d.restored_at ? '<span class="muted">戻しました ' + esc(C.jst(d.restored_at, 5, 16)) + (d.restored_by ? '（' + esc(d.restored_by) + '）' : '') + '</span>' : '<button class="btn sm" data-del-restore="' + d.id + '">戻す</button>') + '</td></tr>';
+      }).join('') || '<tr><td colspan="8" class="muted">削除済みの商品はありません</td></tr>';
+      Array.prototype.forEach.call($('delTbl').querySelectorAll('[data-del-restore]'), function (b) {
+        b.addEventListener('click', function () {
+          if (!confirm('この商品を商品一覧に戻しますか？（写真・在庫の記録も戻ります）')) return;
+          b.disabled = true;
+          api('deleted', { method: 'POST', body: { action: 'restore', id: parseInt(b.getAttribute('data-del-restore'), 10) } }).then(function (r) {
+            if (!r.ok) { toast(r.message || '戻せませんでした', true); b.disabled = false; return; }
+            toast(r.message || '戻しました'); loadDeleted(delOff);
+          }).catch(function (e) { b.disabled = false; handleErr(e); });
+        });
+      });
+    }).catch(handleErr);
+  }
+  $('btnDelLoad').addEventListener('click', function () { loadDeleted(0); });
+  $('delQ').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadDeleted(0); });
+  $('delAll').addEventListener('change', function () { if (!$('delBox').hidden) loadDeleted(0); });
+  $('btnDelPrev').addEventListener('click', function () { loadDeleted(delOff - 50); });
+  $('btnDelNext').addEventListener('click', function () { if (delOff + 50 < delTotal) loadDeleted(delOff + 50); });
   function updateSel() { var n = selected().length; $('selCount').textContent = n + ' 件選択'; $('btnBulk').disabled = !n; $('btnLabels').disabled = !n; }
   $('selAll').addEventListener('change', function () { var on = this.checked; Array.prototype.forEach.call($('prodTbl').querySelectorAll('.sel'), function (c) { c.checked = on; }); updateSel(); });
   $('btnBulk').addEventListener('click', function () { $('bulkBox').hidden = false; });
